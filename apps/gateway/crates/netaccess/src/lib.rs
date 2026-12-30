@@ -20,7 +20,9 @@ use std::net::IpAddr;
 
 use serde::{Deserialize, Serialize};
 
-pub use pattern::{cidr_contains, normalize_host, parse_pattern, Pattern, PatternError};
+pub use pattern::{
+    canonical_ip, cidr_contains, embedded_v4, normalize_host, parse_pattern, Pattern, PatternError,
+};
 
 /// The organization's default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -244,7 +246,7 @@ impl NetworkPolicy {
     /// destination guard classifies the address as non-public. `metadata`:
     /// it is a cloud instance-metadata address.
     pub fn admits_addr(&self, host: &str, addr: IpAddr, restricted: bool, metadata: bool) -> bool {
-        let addr = addr.to_canonical();
+        let addr = canonical_ip(addr);
         let by_addr = self
             .levels()
             .find_map(|(_, entries)| best(entries, |p| p.addr_specificity(addr)));
@@ -254,22 +256,16 @@ impl NetworkPolicy {
         if !restricted {
             return true;
         }
+        // An internal address needs an allow, and a removed host name keeps
+        // it shut whatever address entry would open it.
+        let by_name = self.host_entry(host).map(|(_, e)| e.action);
+        if by_name == Some(Action::Remove) {
+            return false;
+        }
         if metadata {
             return by_addr.is_some_and(|e| e.pattern == Pattern::Ip { ip: addr });
         }
-        if by_addr.is_some() {
-            return true;
-        }
-        matches!(
-            self.host_entry(host),
-            Some((
-                _,
-                Entry {
-                    action: Action::Allow,
-                    ..
-                }
-            ))
-        )
+        by_addr.is_some() || by_name == Some(Action::Allow)
     }
 }
 

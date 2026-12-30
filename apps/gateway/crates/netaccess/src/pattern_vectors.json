@@ -20,7 +20,9 @@
     ["fd7a:115c:a1e0::/48", "fd7a:115c:a1e0::/48", "cidr"],
     ["fc00::/7", "fc00::/7", "cidr"],
     ["10.1.2.3/32", "10.1.2.3", "ip"],
-    ["169.254.169.254", "169.254.169.254", "ip"]
+    ["169.254.169.254", "169.254.169.254", "ip"],
+    ["*.lan", "*.lan", "suffix"],
+    ["*.home.arpa", "*.home.arpa", "suffix"]
   ],
   "invalid": [
     "",
@@ -43,6 +45,8 @@
     ".example.com",
     "http://example.com",
     "example.com:443",
-    "example.com/path"
+    "example.com/path",
+    "*.com",
+    "*.io"
   ]
 }

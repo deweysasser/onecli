@@ -278,3 +278,41 @@ fn pattern_vectors() {
         assert!(parse_pattern(&raw).is_err(), "{raw:?} accepted");
     }
 }
+
+// ── Review fixes ───────────────────────────────────────────────────────
+
+#[test]
+fn embedded_v4_forms_judged_as_v4() {
+    let p = NetworkPolicy {
+        org_mode: Mode::All,
+        org_entries: vec![remove("203.0.113.0/24"), allow("100.101.102.103")],
+        machine: None,
+    };
+    // NAT64, 6to4 and IPv4-compatible spellings of a removed public address.
+    for v6 in ["64:ff9b::203.0.113.7", "2002:cb00:7107::1", "::203.0.113.7"] {
+        assert!(!p.admits_addr("x", ip(v6), false, false), "{v6} admitted");
+    }
+    // And of a granted internal one.
+    assert!(p.admits_addr("x", ip("64:ff9b::100.101.102.103"), true, false));
+}
+
+#[test]
+fn single_label_public_suffix_rejected() {
+    assert!(parse_pattern("*.com").is_err());
+    assert!(parse_pattern("*.io").is_err());
+    assert!(parse_pattern("*.lan").is_ok());
+    assert!(parse_pattern("*.internal").is_ok());
+}
+
+#[test]
+fn hostname_remove_keeps_internal_shut_despite_address_allow() {
+    let p = NetworkPolicy {
+        org_mode: Mode::None,
+        org_entries: vec![allow("100.64.0.0/10")],
+        machine: machine(MachineMode::None, vec![remove("nas.tail1234.ts.net")]),
+    };
+    // A served host passes the site check, but the dial stays refused.
+    assert!(p.site("nas.tail1234.ts.net", true).allowed);
+    assert!(!p.admits_addr("nas.tail1234.ts.net", ip("100.101.102.103"), true, false));
+    assert!(p.admits_addr("other.tail1234.ts.net", ip("100.101.102.103"), true, false));
+}

@@ -4,7 +4,7 @@
 //! network-pattern.ts`); both read `pattern_vectors.json`.
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ impl fmt::Display for PatternError {
             Self::BadWildcard => "A wildcard is allowed only as a leading *. label, like *.example.com.",
             Self::Invalid => "Not a host name, *.suffix, IP address or CIDR range.",
             Self::BadPrefix => "The CIDR prefix is longer than the address.",
-            Self::TooWide => "The range is too wide: at most /8 for IPv4 and /16 for IPv6, unless it is a private range.",
+            Self::TooWide => "Too wide: at most /8 for IPv4 and /16 for IPv6 unless it is a private range, and a *.suffix needs at least two labels (like *.example.com).",
         })
     }
 }
@@ -64,6 +64,19 @@ pub fn normalize_host(raw: &str) -> String {
     s.trim_end_matches('.').to_ascii_lowercase()
 }
 
+/// Single-label suffixes that never resolve publicly, so `*.lan` is safe.
+const PRIVATE_TLDS: &[&str] = &[
+    "lan",
+    "local",
+    "localdomain",
+    "internal",
+    "intranet",
+    "corp",
+    "home",
+    "private",
+    "test",
+];
+
 /// Ranges an internal grant may name at any width: private, CGNAT
 /// (tailnet), loopback, unique local, link-local.
 const RESTRICTED_V4: &[([u8; 4], u8)] = &[
@@ -78,6 +91,45 @@ const RESTRICTED_V6: &[(u128, u8)] = &[
     (0xfc00 << 112, 7),  // unique local, tailnet fd7a:115c:a1e0::/48 inside
     (0xfe80 << 112, 10), // link-local
 ];
+
+/// If `v6` carries an IPv4 address (mapped, compatible, NAT64, 6to4), that
+/// IPv4: the address the traffic effectively reaches. The same rule as the
+/// destination guard (`proxy::egress`), which calls this one.
+pub fn embedded_v4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
+    let s = v6.segments();
+    let tail = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
+    // ::ffff:a.b.c.d (mapped)
+    if s[..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff {
+        return Some(tail);
+    }
+    // ::a.b.c.d (deprecated compatible), but `::` and `::1` are their own thing.
+    if s[..6] == [0, 0, 0, 0, 0, 0] && (s[6] != 0 || s[7] > 1) {
+        return Some(tail);
+    }
+    // 64:ff9b::/96 (well-known NAT64 prefix)
+    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return Some(tail);
+    }
+    // 2002::/16 (6to4): the IPv4 sits in bits 16..48.
+    if s[0] == 0x2002 {
+        return Some(Ipv4Addr::new(
+            (s[1] >> 8) as u8,
+            s[1] as u8,
+            (s[2] >> 8) as u8,
+            s[2] as u8,
+        ));
+    }
+    None
+}
+
+/// An IPv6 that embeds an IPv4 becomes that IPv4; any other address is
+/// itself. Every address comparison in this crate goes through it.
+pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => embedded_v4(&v6).map(IpAddr::V4).unwrap_or(ip),
+        v4 => v4,
+    }
+}
 
 /// `addr` with its last `128 - prefix` (or `32 - prefix`) bits cleared.
 fn mask(addr: IpAddr, prefix: u8) -> IpAddr {
@@ -104,7 +156,7 @@ fn mask(addr: IpAddr, prefix: u8) -> IpAddr {
 /// Whether `addr` lies in `net/prefix`. A v4-mapped IPv6 address is judged
 /// as its IPv4.
 pub fn cidr_contains(net: IpAddr, prefix: u8, addr: IpAddr) -> bool {
-    match (net, addr.to_canonical()) {
+    match (net, canonical_ip(addr)) {
         (IpAddr::V4(_), a @ IpAddr::V4(_)) | (IpAddr::V6(_), a @ IpAddr::V6(_)) => {
             mask(a, prefix) == net
         }
@@ -140,7 +192,7 @@ fn parse_ip(s: &str) -> Option<IpAddr> {
         .strip_prefix('[')
         .and_then(|s| s.strip_suffix(']'))
         .unwrap_or(s);
-    s.parse::<IpAddr>().ok().map(|a| a.to_canonical())
+    s.parse::<IpAddr>().ok().map(canonical_ip)
 }
 
 /// Parse one site pattern into its normalized form.
@@ -180,6 +232,12 @@ pub fn parse_pattern(raw: &str) -> Result<Pattern, PatternError> {
             } else {
                 PatternError::Invalid
             });
+        }
+        // A single-label suffix (`*.com`) would let any name under a public
+        // TLD through, and a name an outsider controls can resolve to an
+        // internal address. Only names that never resolve publicly may.
+        if !rest.contains('.') && !PRIVATE_TLDS.contains(&rest) {
+            return Err(PatternError::TooWide);
         }
         return Ok(Pattern::Suffix {
             suffix: rest.to_string(),
@@ -237,7 +295,7 @@ impl Pattern {
     /// How specifically this pattern matches an address, if it does: an IP
     /// beats any CIDR, a longer prefix beats a shorter one.
     pub(crate) fn addr_specificity(&self, addr: IpAddr) -> Option<(u8, usize)> {
-        let addr = addr.to_canonical();
+        let addr = canonical_ip(addr);
         match self {
             Self::Ip { ip } => (*ip == addr).then_some((2, 128)),
             Self::Cidr { net, prefix } => {
