@@ -4208,7 +4208,6 @@ pub(crate) mod tests {
                         session_name: None,
                         session_token: "test-token".to_string(),
                         unclaimed_until_ms: None,
-                        network: Default::default(),
                     };
 
                     forward_request(
@@ -4248,7 +4247,6 @@ pub(crate) mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let row = || {
             hooks::request_meta(&ctx, "api.github.com:443", "GET", "/repos/o/r", 200, 1)
@@ -4389,7 +4387,6 @@ pub(crate) mod tests {
             session_name: Some("Bot".into()),
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         }
     }
 
@@ -4636,7 +4633,6 @@ pub(crate) mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let rules = permissive_rules();
         assert!(auth_failure_guidance(
@@ -5130,7 +5126,6 @@ pub(crate) mod tests {
                     session_name: Some("bot".into()),
                     session_token: "test-token".to_string(),
                     unclaimed_until_ms: None,
-                    network: Default::default(),
                 };
                 let host = format!("api.github.com:{}", upstream.port());
                 forward_request(
@@ -5296,7 +5291,6 @@ pub(crate) mod tests {
                     session_name: None,
                     session_token: "test-token".to_string(),
                     unclaimed_until_ms: None,
-                    network: Default::default(),
                 };
                 forward_request(
                     req,
@@ -5428,7 +5422,6 @@ pub(crate) mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let host = "your-domain.my.salesforce.com";
         let timed_out =
@@ -5546,7 +5539,6 @@ pub(crate) mod tests {
                     session_name: None,
                     session_token: "test-token".to_string(),
                     unclaimed_until_ms: None,
-                    network: Default::default(),
                 };
                 let host = format!("api.github.com:{}", upstream.port());
                 forward_request(
@@ -5849,7 +5841,6 @@ pub(crate) mod tests {
                         session_name: None,
                         session_token: SESSION_TOKEN.to_string(),
                         unclaimed_until_ms: None,
-                        network: Default::default(),
                     };
                     let host = format!("api.github.com:{}", upstream.port());
                     // The session as it resolves when it is read again,
@@ -6081,7 +6072,6 @@ pub(crate) mod tests {
                 session_name: None,
                 session_token: SESSION_TOKEN.to_string(),
                 unclaimed_until_ms: None,
-                network: Default::default(),
             };
             forward_request_metered(
                 req,

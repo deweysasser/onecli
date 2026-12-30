@@ -108,7 +108,6 @@ impl World {
                 session_name: None,
                 session_token: token,
                 unclaimed_until_ms: None,
-                network: Default::default(),
             }),
             policy_host: HOST.to_string(),
             path: PATH.to_string(),

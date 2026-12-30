@@ -5054,7 +5054,6 @@ mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let held = HeldRequest {
             proxy_ctx: &ctx,
@@ -5098,7 +5097,6 @@ mod tests {
                 session_name: None,
                 session_token: "test-token".to_string(),
                 unclaimed_until_ms: None,
-                network: Default::default(),
             };
             let held = HeldRequest {
                 proxy_ctx: &ctx,

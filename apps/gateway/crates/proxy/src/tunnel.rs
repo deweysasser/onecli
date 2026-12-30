@@ -88,9 +88,11 @@ pub enum Refusal {
 ///
 /// Decided BEFORE the 200: a refusal is a real HTTP answer the client can
 /// read, where a tunnel closed right after a 200 is indistinguishable from a
-/// flaky network. Every refusal leaves its row.
+/// flaky network. Every refusal leaves its row. `network`: the session's
+/// network policy, which judges the dial.
 pub async fn open(
     proxy_ctx: &ProxyContext,
+    network: &netaccess::NetworkPolicy,
     host: &str,
     policy_rules_v2: &db::PolicyV2Rules,
     reachable_apps: &db::ReachableApps,
@@ -214,7 +216,7 @@ pub async fn open(
     // the operator guard refuse, connects to a checked address. The guard's
     // refusal is told apart from a plain dial failure so the client learns
     // which it was.
-    let dial = egress::connect_tcp_for(&proxy_ctx.network, hostname, port);
+    let dial = egress::connect_tcp_for(network, hostname, port);
     match tokio::time::timeout(DIAL_TIMEOUT, dial).await {
         Ok(Ok(stream)) => Ok(stream),
         Ok(Err(e)) => {
@@ -439,7 +441,6 @@ mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let cache = cache::in_memory();
         let host = format!("{}:443", egress::NEVER_ANSWERS);
@@ -449,6 +450,7 @@ mod tests {
             DIAL_TIMEOUT * 4,
             open(
                 &ctx,
+                &Default::default(),
                 &host,
                 &db::PolicyV2Rules::default(),
                 &db::ReachableApps::default(),
@@ -494,7 +496,6 @@ mod tests {
             session_token: "test-token".to_string(),
             // 22 Dec 2026, 10:00 UTC.
             unclaimed_until_ms: Some(1_797_933_600_000),
-            network: Default::default(),
         };
         let cache = cache::in_memory();
         let host = format!("{}:443", egress::NEVER_ANSWERS);
@@ -502,6 +503,7 @@ mod tests {
         let asked = tokio::time::Instant::now();
         let opened = open(
             &ctx,
+            &Default::default(),
             &host,
             &db::PolicyV2Rules::default(),
             &db::ReachableApps::default(),

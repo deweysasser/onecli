@@ -1537,7 +1537,6 @@ async fn handle_connect(
         session_name,
         session_token,
         unclaimed_until_ms,
-        network: Arc::new(network),
     });
 
     // The network access gate, on either lane, before anything is dialed.
@@ -1556,12 +1555,13 @@ async fn handle_connect(
             // Nothing inside the tunnel is seen, so no network policy but
             // the default can hold on it.
             if let Some(refused) =
-                proxy::network_gate::open_lane_refusal(&proxy_ctx, &hostname, &proxy_ctx.network)
+                proxy::network_gate::open_lane_refusal(&proxy_ctx, &hostname, &network)
             {
                 return Ok(refused);
             }
             let opened = proxy::tunnel::open(
                 &proxy_ctx,
+                &network,
                 &host,
                 &policy_rules_v2,
                 &reachable_apps,
@@ -1871,7 +1871,6 @@ async fn serve_proxied_request(
         session_name: resolved.session_name.take(),
         session_token,
         unclaimed_until_ms: resolved.unclaimed_until_ms,
-        network: Default::default(),
     };
     serve_resolved(
         req,
@@ -1912,7 +1911,7 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
     req: Request<B>,
     target: common::proxy_target::ProxyTarget,
     scheme: &'static str,
-    mut proxy_ctx: ProxyContext,
+    proxy_ctx: ProxyContext,
     mut resolved: connect::ConnectResponse,
     pins: connect::ServicePins<'_>,
     exec_run: Option<&common::exec_run::ExecRun>,
@@ -1941,8 +1940,6 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
     ) {
         return Ok(refused);
     }
-    // Every dial this request makes is judged under the same policy.
-    proxy_ctx.network = Arc::new(std::mem::take(&mut resolved.network));
 
     // Custom secrets filling the same slot are disambiguated first (same law
     // as the MITM path, `mitm::resolve_rules`).
@@ -2168,7 +2165,9 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
         host_mismatch.or_else(|| proxy::connect::alias_host_choices(&resolved.alias_connections));
 
     let rules = proxy::mitm::ResolvedRules {
-        network: proxy_ctx.network.clone(),
+        // Every dial this request makes is judged under the policy it
+        // was gated by.
+        network: Arc::new(std::mem::take(&mut resolved.network)),
         injection_rules: resolved.injection_rules,
         llm_fallbacks,
         pending_injections,

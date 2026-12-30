@@ -1058,7 +1058,6 @@ dependencies = [
  "futures-util",
  "http-body-util",
  "hyper",
- "netaccess",
  "percent-encoding",
  "reqwest",
  "ring",

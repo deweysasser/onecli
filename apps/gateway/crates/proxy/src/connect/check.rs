@@ -504,7 +504,6 @@ async fn decide(
         session_name: None,
         session_token: String::new(),
         unclaimed_until_ms: session.unclaimed_until_ms,
-        network: Default::default(),
     };
     let (decision, matched) = policy_engine::preview(
         &ctx,
@@ -983,7 +982,6 @@ mod tests {
             session_name: None,
             session_token: String::new(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         };
         let (decision, _) = policy_engine::evaluate(
             &ctx,

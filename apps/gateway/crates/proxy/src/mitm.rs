@@ -1154,7 +1154,6 @@ mod tests {
             session_name: None,
             session_token: TOKEN.to_string(),
             unclaimed_until_ms: None,
-            network: Default::default(),
         }
     }
 

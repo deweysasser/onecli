@@ -824,7 +824,6 @@ mod tests {
                     session_name: None,
                     session_token: "test-token".to_string(),
                     unclaimed_until_ms: None,
-                    network: Default::default(),
                 });
                 // Never reached: the lookup is refused before any handshake.
                 let connector = TlsConnector::from(std::sync::Arc::new(
@@ -930,7 +929,6 @@ mod tests {
                     session_name: None,
                     session_token: "test-token".to_string(),
                     unclaimed_until_ms: None,
-                    network: Default::default(),
                 });
                 // Never reached: each test's upgrade is answered before any
                 // handshake.

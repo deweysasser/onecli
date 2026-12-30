@@ -998,7 +998,6 @@ mod tests {
                         session_name: None,
                         session_token: "oc_agent_test".to_string(),
                         unclaimed_until_ms: None,
-                        network: Default::default(),
                     },
                     connection_id: "conn_test".to_string(),
                     connection_label: None,
