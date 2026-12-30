@@ -91,6 +91,22 @@ pub fn open_lane_refusal(
     Some(resp.map(axum::body::Body::new))
 }
 
+/// Whether `conn` is a credential for `hostname` itself, for the network
+/// gate's served-host pass. A connection whose provider binds a host
+/// (`credential_host_field`) serves only the host in its non-secret
+/// `metadata.bound_host`; any other serves every host it matched.
+pub(crate) fn connection_serves_host(conn: &db::AppConnectionRow, hostname: &str) -> bool {
+    if apps::credential_host_field(&conn.provider, hostname).is_none() {
+        return true;
+    }
+    conn.metadata
+        .as_ref()
+        .and_then(|m| m.get(apps::BOUND_HOST_METADATA_KEY))
+        .and_then(|v| v.as_str())
+        .map(apps::normalize_host)
+        .is_some_and(|bound| bound == apps::normalize_host(hostname))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,5 +162,26 @@ mod tests {
     fn allowed_is_none() {
         let d = NetworkPolicy::default().site("pypi.org", false);
         assert!(refusal(&ctx(), "pypi.org", "GET", "/", &d).is_none());
+    }
+
+    /// The network gate's served-host pass: a host-bound connection serves
+    /// only its own bound host, never another tenant's in the same zone.
+    #[test]
+    fn host_bound_connection_serves_only_its_bound_host() {
+        let row = |bound: Option<&str>| db::AppConnectionRow {
+            id: "c".into(),
+            provider: "salesforce".into(),
+            scope: "workspace".into(),
+            owner_org_id: "org_1".into(),
+            metadata: bound.map(|b| serde_json::json!({ "bound_host": b })),
+            ..Default::default()
+        };
+        let bound = row(Some("Acme.my.salesforce.com"));
+        assert!(connection_serves_host(&bound, "acme.my.salesforce.com"));
+        assert!(!connection_serves_host(&bound, "evil.my.salesforce.com"));
+        assert!(!connection_serves_host(
+            &row(None),
+            "acme.my.salesforce.com"
+        ));
     }
 }

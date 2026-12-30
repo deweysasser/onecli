@@ -35,40 +35,6 @@ pub fn post_quantum_disabled_from_env() -> bool {
     is_on(std::env::var(DISABLE_POST_QUANTUM_VAR).ok().as_deref())
 }
 
-/// Parse `GATEWAY_SKIP_VERIFY_HOSTS` into a list of hostname patterns.
-///
-/// Patterns support:
-/// - Exact match: `internal.corp`
-/// - Wildcard subdomain prefix: `*.internal.corp`
-///
-/// Falls back to empty (no hosts skip verification) if the variable is unset.
-pub fn parse_skip_verify_hosts() -> Vec<String> {
-    std::env::var("GATEWAY_SKIP_VERIFY_HOSTS")
-        .unwrap_or_default()
-        .split(',')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .collect()
-}
-
-/// Returns true if `host` matches any pattern in `patterns`.
-///
-/// - `*.example.com` matches `sub.example.com` but NOT `example.com` itself.
-/// - `example.com` matches only `example.com`.
-///
-/// Patterns are pre-lowercased by `parse_skip_verify_hosts`.
-pub fn host_matches_skip_verify(host: &str, patterns: &[String]) -> bool {
-    let host = host.to_lowercase();
-    patterns.iter().any(|pattern| {
-        if let Some(suffix) = pattern.strip_prefix('*') {
-            // "*.example.com" → suffix = ".example.com"
-            host.ends_with(suffix) && host.len() > suffix.len()
-        } else {
-            host == *pattern
-        }
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

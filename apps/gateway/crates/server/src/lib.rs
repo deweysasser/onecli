@@ -49,7 +49,6 @@ use approval::{
 };
 use ca::CertificateAuthority;
 use cache::CacheStore;
-use common::tls_switch::{host_matches_skip_verify, parse_skip_verify_hosts};
 use context::auth::AuthUser;
 use proxy::connect::PolicyEngineExt as _;
 use proxy::connect::{self, AppConnectionResult, ConnectError, PolicyEngine};
@@ -85,10 +84,20 @@ pub struct GatewayServer {
     internal_port: Option<u16>,
 }
 
-/// Build the HTTP client used for upstream requests
-/// ([`proxy::egress::http_client`]: the pinned clients are built the same way).
+/// Build the HTTP client used for upstream requests.
+///
+/// - Redirects are disabled so 3xx responses are forwarded to the client as-is.
+/// - `accept_invalid_certs` skips TLS certificate validation for upstream connections.
+/// - DNS goes through the destination guard (`proxy::egress`): a name that
+///   resolves only to non-public addresses fails with a refusal the forward
+///   path turns into a 403, and hyper dials only the addresses it checked.
 fn build_http_client(accept_invalid_certs: bool) -> reqwest::Client {
-    proxy::egress::http_client(accept_invalid_certs)
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .dns_resolver(proxy::egress::resolver())
+        .build()
+        .expect("build HTTP client")
 }
 
 /// Build the TLS config used to dial upstream WebSocket servers.
@@ -120,6 +129,40 @@ fn build_ws_tls_config(accept_invalid_certs: bool) -> Arc<rustls::ClientConfig> 
     // The upstream leg speaks HTTP/1.1 — an upgrade cannot ride h2 here.
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
     Arc::new(config)
+}
+
+/// Parse `GATEWAY_SKIP_VERIFY_HOSTS` into a list of hostname patterns.
+///
+/// Patterns support:
+/// - Exact match: `internal.corp`
+/// - Wildcard subdomain prefix: `*.internal.corp`
+///
+/// Falls back to empty (no hosts skip verification) if the variable is unset.
+fn parse_skip_verify_hosts() -> Vec<String> {
+    std::env::var("GATEWAY_SKIP_VERIFY_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// Returns true if `host` matches any pattern in `patterns`.
+///
+/// - `*.example.com` matches `sub.example.com` but NOT `example.com` itself.
+/// - `example.com` matches only `example.com`.
+///
+/// Patterns are pre-lowercased by `parse_skip_verify_hosts`.
+fn host_matches_skip_verify(host: &str, patterns: &[String]) -> bool {
+    let host = host.to_lowercase();
+    patterns.iter().any(|pattern| {
+        if let Some(suffix) = pattern.strip_prefix('*') {
+            // "*.example.com" → suffix = ".example.com"
+            host.ends_with(suffix) && host.len() > suffix.len()
+        } else {
+            host == *pattern
+        }
+    })
 }
 
 /// The stores a gateway keeps beside its database: the cache, the approval

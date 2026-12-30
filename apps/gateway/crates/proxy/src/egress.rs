@@ -748,13 +748,29 @@ pub async fn resolve_checked(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, ResolveError> {
-    resolve_judged(
-        host,
-        port,
-        |h, a| admits(policy, h, a),
-        |h, ip| policy.permits(h, ip),
-    )
-    .await
+    let bare = normalize_host(host);
+    let resolved: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
+        Ok(ip) => vec![SocketAddr::new(ip, port)],
+        Err(_) => lookup(&bare, port).await?,
+    };
+    let permitted: Vec<SocketAddr> = resolved
+        .iter()
+        .copied()
+        .filter(|a| admits(policy, &bare, *a))
+        .collect();
+    if permitted.is_empty() && !resolved.is_empty() {
+        warn!(host = %bare, "egress guard: refused non-public destination");
+        // Named as an own store only when nothing but that kept it out: an
+        // operator who allows the address still cannot open it.
+        let own_store = resolved
+            .iter()
+            .any(|a| a.port() != 0 && is_own_store(*a) && policy.permits(&bare, a.ip()));
+        return Err(ResolveError::Refused(DestinationNotAllowed {
+            host: bare,
+            own_store,
+        }));
+    }
+    Ok(permitted)
 }
 
 /// [`resolve_checked`] with the judge given: `admit` decides each resolved
@@ -986,15 +1002,10 @@ async fn dial_first(host: &str, addrs: Vec<SocketAddr>) -> anyhow::Result<TcpStr
     })
 }
 
-/// The upstream HTTP client: no redirects followed (3xx goes back to the
-/// agent as is), certificates checked unless `accept_invalid_certs`, and
-/// every name resolved through the guard ([`GuardedResolver`]).
-pub fn http_client(accept_invalid_certs: bool) -> reqwest::Client {
-    client_builder(accept_invalid_certs)
-        .build()
-        .expect("build HTTP client")
-}
-
+/// The shared upstream client's settings, as `server::build_http_client`
+/// sets them: no redirects followed (3xx goes back to the agent as is),
+/// certificates checked unless `accept_invalid_certs`, every name resolved
+/// through the guard ([`GuardedResolver`]). A pinned client starts here.
 fn client_builder(accept_invalid_certs: bool) -> reqwest::ClientBuilder {
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -1122,10 +1133,35 @@ pub fn accepts_invalid_certs(host: &str) -> bool {
     let (global, hosts) = SWITCHES.get_or_init(|| {
         (
             common::tls_switch::accept_invalid_certs_from_env(),
-            common::tls_switch::parse_skip_verify_hosts(),
+            parse_skip_verify_hosts(),
         )
     });
-    *global || common::tls_switch::host_matches_skip_verify(common::util::strip_port(host), hosts)
+    *global || host_matches_skip_verify(common::util::strip_port(host), hosts)
+}
+
+/// `GATEWAY_SKIP_VERIFY_HOSTS` as the server reads it for the shared
+/// clients (`server::parse_skip_verify_hosts`, kept there as upstream has
+/// it): a pinned client must skip verification exactly where those do.
+fn parse_skip_verify_hosts() -> Vec<String> {
+    std::env::var("GATEWAY_SKIP_VERIFY_HOSTS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+/// `server::host_matches_skip_verify`: `*.example.com` matches a
+/// subdomain only, anything else the host exactly, case aside.
+fn host_matches_skip_verify(host: &str, patterns: &[String]) -> bool {
+    let host = host.to_lowercase();
+    patterns.iter().any(|pattern| {
+        if let Some(suffix) = pattern.strip_prefix('*') {
+            host.ends_with(suffix) && host.len() > suffix.len()
+        } else {
+            host == *pattern
+        }
+    })
 }
 
 /// The client a session's request to `authority` goes out with, after its
@@ -1862,7 +1898,7 @@ mod tests {
 
     #[tokio::test]
     async fn ip_literal_internal_granted() {
-        let shared = http_client(false);
+        let shared = client_builder(false).build().unwrap();
         // 167772161 is 10.0.0.1, which the test operator policy (127/8)
         // does not open: refused however it is spelled.
         for authority in ["10.0.0.1:80", "167772161:80", "0xa000001"] {
