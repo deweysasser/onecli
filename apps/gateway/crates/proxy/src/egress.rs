@@ -237,7 +237,13 @@ fn in_v6(ip: Ipv6Addr, net: Ipv6Addr, prefix: u8) -> bool {
 }
 
 fn classify_v4(ip: Ipv4Addr) -> Option<Restricted> {
-    if in_v4(ip, [169, 254, 0, 0], 16) {
+    // Link-local (AWS, GCP, Azure, ...), and the instance-metadata
+    // addresses clouds put inside other ranges: Alibaba's in CGNAT (where a
+    // tailnet grant would otherwise reach it) and Oracle's in 192.0.0.0/24.
+    if in_v4(ip, [169, 254, 0, 0], 16)
+        || ip == Ipv4Addr::new(100, 100, 100, 200)
+        || ip == Ipv4Addr::new(192, 0, 0, 192)
+    {
         return Some(Restricted::Metadata);
     }
     const INTERNAL: &[([u8; 4], u8)] = &[
@@ -1198,9 +1204,42 @@ mod tests {
             "169.254.0.1",
             "fe80::1",
             "fd00:ec2::254",
+            // Alibaba Cloud, inside CGNAT 100.64.0.0/10.
+            "100.100.100.200",
+            // Oracle Cloud, inside 192.0.0.0/24.
+            "192.0.0.192",
         ] {
             assert_eq!(classify(ip(a)), Some(Restricted::Metadata), "{a}");
         }
+        // Their neighbours stay merely internal.
+        assert_eq!(classify(ip("100.100.100.201")), Some(Restricted::Internal));
+        assert_eq!(classify(ip("192.0.0.193")), Some(Restricted::Internal));
+    }
+
+    /// A tailnet grant (CGNAT) does not open Alibaba's metadata address
+    /// inside it: that needs the exact IP.
+    #[tokio::test]
+    async fn tailnet_grant_does_not_open_cloud_metadata() {
+        let env = EgressPolicy::default();
+        let tailnet = network(&["100.64.0.0/10", "192.0.0.0/24"], &[]);
+        for host in ["100.100.100.200", "192.0.0.192"] {
+            assert!(
+                resolve_for_with(&tailnet, &env, host, 80).await.is_err(),
+                "{host}"
+            );
+            let exact = network(&[host], &[]);
+            assert!(
+                resolve_for_with(&exact, &env, host, 80).await.is_ok(),
+                "{host}"
+            );
+        }
+        assert!(resolve_for_with(&tailnet, &env, "100.101.102.103", 80)
+            .await
+            .is_ok());
+        // Nor does the operator allowlist's range.
+        let (operator, _) = EgressPolicy::parse("100.64.0.0/10");
+        assert!(!operator.permits("x", ip("100.100.100.200")));
+        assert!(operator.permits("x", ip("100.101.102.103")));
     }
 
     #[test]
