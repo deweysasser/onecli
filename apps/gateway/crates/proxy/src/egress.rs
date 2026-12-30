@@ -181,42 +181,10 @@ pub fn find_guard_refusal_anyhow(err: &anyhow::Error) -> Option<GuardRefusal> {
 
 // ── Classification ──────────────────────────────────────────────────────
 
-/// If `v6` carries an IPv4 address (mapped, compatible, NAT64, 6to4), return
-/// it — that is the address the traffic effectively reaches.
-fn embedded_v4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
-    let s = v6.segments();
-    let tail = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
-    // ::ffff:a.b.c.d (mapped)
-    if s[..5] == [0, 0, 0, 0, 0] && s[5] == 0xffff {
-        return Some(tail);
-    }
-    // ::a.b.c.d (deprecated compatible) — but `::` and `::1` are their own thing.
-    if s[..6] == [0, 0, 0, 0, 0, 0] && (s[6] != 0 || s[7] > 1) {
-        return Some(tail);
-    }
-    // 64:ff9b::/96 (well-known NAT64 prefix)
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return Some(tail);
-    }
-    // 2002::/16 (6to4): the IPv4 sits in bits 16..48.
-    if s[0] == 0x2002 {
-        return Some(Ipv4Addr::new(
-            (s[1] >> 8) as u8,
-            s[1] as u8,
-            (s[2] >> 8) as u8,
-            s[2] as u8,
-        ));
-    }
-    None
-}
-
-/// Normalize: an IPv6 that embeds an IPv4 becomes that IPv4.
-pub fn canonical(ip: IpAddr) -> IpAddr {
-    match ip {
-        IpAddr::V6(v6) => embedded_v4(&v6).map(IpAddr::V4).unwrap_or(ip),
-        v4 => v4,
-    }
-}
+/// Normalize: an IPv6 that embeds an IPv4 (mapped, compatible, NAT64,
+/// 6to4) becomes that IPv4, the address the traffic effectively reaches.
+/// The network policy's own rule, so both judge the same address.
+pub use netaccess::canonical_ip as canonical;
 
 fn in_v4(ip: Ipv4Addr, net: [u8; 4], prefix: u8) -> bool {
     let mask = if prefix == 0 {
