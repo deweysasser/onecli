@@ -26,7 +26,9 @@ type NetworkKeys = ReturnType<typeof networkKeys>;
 const useNetworkKeys = (): NetworkKeys => networkKeys(useQueryKeys());
 
 /** A write changes what both the organization's page and every machine's
- *  page show, so the whole module is asked for again. */
+ *  page show, so the whole module is asked for again. Run on settle, not
+ *  success: a refused write (a 404 for an entry another tab deleted) means
+ *  the list is stale too. */
 const useAfterWrite = () => {
   const keys = useNetworkKeys();
   const queryClient = useQueryClient();
@@ -60,10 +62,10 @@ export const useSetOrgNetworkMode = () => {
   const afterWrite = useAfterWrite();
   return useMutation<OrgNetwork, Error, OrgNetworkMode>({
     mutationFn: (mode) => setOrgMode(mode),
-    onSuccess: async () => {
+    onSuccess: () => {
       toast.success("Network access saved");
-      await afterWrite();
     },
+    onSettled: afterWrite,
   });
 };
 
@@ -71,10 +73,10 @@ export const useSetMachineNetworkMode = (machineId: string) => {
   const afterWrite = useAfterWrite();
   return useMutation<MachineNetwork, Error, MachineNetworkMode>({
     mutationFn: (mode) => setMachineMode(machineId, mode),
-    onSuccess: async () => {
+    onSuccess: () => {
       toast.success("Network access saved");
-      await afterWrite();
     },
+    onSettled: afterWrite,
   });
 };
 
@@ -82,10 +84,10 @@ export const useAddNetworkEntry = (level: NetworkLevel) => {
   const afterWrite = useAfterWrite();
   return useMutation<NetworkEntry, Error, NewNetworkEntry>({
     mutationFn: (entry) => addEntry(level, entry),
-    onSuccess: async (entry) => {
+    onSuccess: (entry) => {
       toast.success(`${entry.pattern} added`);
-      await afterWrite();
     },
+    onSettled: afterWrite,
   });
 };
 
@@ -93,9 +95,9 @@ export const useDeleteNetworkEntry = (level: NetworkLevel) => {
   const afterWrite = useAfterWrite();
   return useMutation<void, Error, NetworkEntry>({
     mutationFn: (entry) => removeEntry(level, entry.id),
-    onSuccess: async (_, entry) => {
+    onSuccess: (_, entry) => {
       toast.success(`${entry.pattern} deleted`);
-      await afterWrite();
     },
+    onSettled: afterWrite,
   });
 };
