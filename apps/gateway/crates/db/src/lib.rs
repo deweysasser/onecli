@@ -9,6 +9,9 @@ use anyhow::{Context, Result};
 use sqlx::postgres::PgPoolOptions;
 use sqlx::{types::Json, FromRow, PgPool, Row};
 
+mod network;
+pub use network::load_network_policy;
+
 /// Create a PostgreSQL connection pool from `DATABASE_URL`.
 pub async fn create_pool(database_url: &str) -> Result<PgPool> {
     PgPoolOptions::new()

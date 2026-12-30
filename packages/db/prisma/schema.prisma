@@ -79,6 +79,8 @@ model Organization {
   serviceVersions              ServiceVersion[]
   logo                         OrganizationLogo?
   identities                   Identity[]
+  networkPolicy                OrgNetworkPolicy?
+  networkSiteEntries           NetworkSiteEntry[]
 
   @@map("organizations")
 }
@@ -545,6 +547,8 @@ model Identity {
   user          User?             @relation("IdentityPerson", fields: [userId], references: [id], onDelete: Cascade)
   authKeys      IdentityAuthKey[]
   agentSessions AgentSession[]
+  networkPolicy      MachineNetworkPolicy?
+  networkSiteEntries NetworkSiteEntry[]
 
   // The target of the auth keys' composite key.
   @@unique([id, organizationId])
@@ -1702,4 +1706,58 @@ model CreditOverageReport {
   @@unique([organizationId, periodStart, fromCount])
   @@index([sentAt])
   @@map("credit_overage_reports")
+}
+
+// ── Network access control ──────────────────────────────────────────────────
+// Which sites agent sessions may reach through the gateway
+// (docs/network-access.md). A missing row means the default: org `all`,
+// machine `inherit`, which is upstream's behaviour.
+
+// The organization's network default: "all" or "none" (a CHECK, in SQL).
+model OrgNetworkPolicy {
+  organizationId String   @id @map("organization_id")
+  mode           String   @default("all")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("org_network_policies")
+}
+
+// A machine identity's network default: "all", "none" or "inherit" (a
+// CHECK, in SQL). Machines only (`identities.vault_id` set), held by the
+// service layer.
+model MachineNetworkPolicy {
+  identityId     String   @id @map("identity_id")
+  organizationId String   @map("organization_id")
+  mode           String   @default("inherit")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  identity Identity @relation(fields: [identityId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("machine_network_policies")
+}
+
+// One site exception: the organization's (`identityId` null) or a
+// machine's. `pattern` is the normalized form (netaccess grammar); `kind`
+// is host | suffix | ip | cidr and `action` allow | remove (CHECKs, in SQL).
+// A pattern is unique per level (two partial unique indexes, in SQL).
+model NetworkSiteEntry {
+  id              String   @id @default(uuid())
+  organizationId  String   @map("organization_id")
+  identityId      String?  @map("identity_id")
+  pattern         String
+  kind            String
+  action          String
+  note            String?
+  createdByUserId String?  @map("created_by_user_id")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  identity     Identity?    @relation(fields: [identityId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, identityId])
+  @@index([identityId])
+  @@map("network_site_entries")
 }

@@ -1290,9 +1290,11 @@ name = "db"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "netaccess",
  "serde",
  "serde_json",
  "sqlx",
+ "tokio",
  "tracing",
 ]
 

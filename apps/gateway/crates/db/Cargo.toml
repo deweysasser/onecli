@@ -11,3 +11,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 sqlx = { workspace = true }
 tracing = { workspace = true }
+netaccess = { path = "../netaccess" }
+
+[dev-dependencies]
+tokio = { workspace = true }
