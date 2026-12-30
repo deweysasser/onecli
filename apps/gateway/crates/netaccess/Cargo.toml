@@ -1,0 +1,16 @@
+[package]
+name = "netaccess"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+# Network access control: the site-entry grammar and every allow/refuse
+# decision, as pure functions. No I/O: the gateway loads the policy and
+# resolves names; this crate only decides.
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

@@ -2533,6 +2533,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "netaccess"
+version = "0.0.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

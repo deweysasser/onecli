@@ -18,6 +18,7 @@ members = [
   "crates/dbproxy-postgres",
   "crates/external-source",
   "crates/inject",
+  "crates/netaccess",
   "crates/policy",
   "crates/policy-engine",
   "crates/proxy",
