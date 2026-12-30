@@ -30,6 +30,11 @@ import {
   mcpAuthorizationSchema,
 } from "@onecli/api/lib/openapi/mcp-authorizations";
 import { meSchema } from "@onecli/api/lib/openapi/me";
+import {
+  addOrgNetworkEntryRoute,
+  getMachineNetworkRoute,
+  getOrgNetworkRoute,
+} from "@onecli/api/lib/openapi/network";
 import { createdOrgSchema, orgSchema } from "@onecli/api/lib/openapi/org";
 import {
   orgAppSchema,
@@ -123,6 +128,14 @@ const READ: Record<string, z.ZodType> = {
   OrganizationLogo: orgLogoSchema,
   SignupClaim: signupClaimSchema,
   VaultLogo: vaultLogoSchema,
+  // `v2-network.ts` takes its types from the routes: what each answers.
+  // The entry route's answer is the new entry; its body is sent.
+  getOrgNetworkRoute:
+    getOrgNetworkRoute.responses[200].content["application/json"].schema,
+  getMachineNetworkRoute:
+    getMachineNetworkRoute.responses[200].content["application/json"].schema,
+  addOrgNetworkEntryRoute:
+    addOrgNetworkEntryRoute.responses[201].content["application/json"].schema,
 };
 
 /** The answer, the field, and the one place it is drawn. */

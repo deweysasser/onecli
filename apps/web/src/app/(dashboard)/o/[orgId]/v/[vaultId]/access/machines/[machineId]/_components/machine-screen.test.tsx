@@ -98,6 +98,9 @@ vi.mock("@/lib/screens/sessions/session-list", () => ({
   ),
 }));
 
+// The network section has its own tests.
+vi.mock("./machine-network", () => ({ MachineNetwork: () => null }));
+
 const { MachineScreen } = await import("./machine-screen");
 const { V2ApiError } = await import("@/lib/api/v2-client");
 const { anAuthKey, aMachine } =

@@ -72,6 +72,7 @@ export type ScreenPage =
   | "settings/api-keys"
   | "settings/apps"
   | "settings/rules"
+  | "settings/network"
   | "settings/mcp"
   | "settings/plan"
   | "settings/members"

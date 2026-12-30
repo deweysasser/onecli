@@ -35,6 +35,7 @@ import {
 } from "@/lib/screens/sessions/session-words";
 import { useSessionListPage } from "@/lib/screens/sessions/use-session-list-page";
 import { MachineAuthKeys } from "./machine-auth-keys";
+import { MachineNetwork } from "./machine-network";
 import { MachineScreenSkeleton } from "./machine-screen-skeleton";
 import { MachineSessions } from "./machine-sessions";
 import { MachineTextEditor } from "./machine-text-editor";
@@ -201,6 +202,7 @@ export const MachineScreen = ({
       </div>
 
       <MachineAuthKeys machine={it} />
+      <MachineNetwork orgId={orgId} machine={it} />
       <MachineSessions
         orgId={orgId}
         machine={it}
