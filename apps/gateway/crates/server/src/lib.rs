@@ -1557,6 +1557,7 @@ async fn handle_connect(
         unclaimed_until_ms,
         policy_rules_v2,
         reachable_apps,
+        network,
         ..
     } = resp;
 
@@ -1579,6 +1580,7 @@ async fn handle_connect(
         session_name,
         session_token,
         unclaimed_until_ms,
+        network: Arc::new(network),
     });
 
     // The network access gate, on either lane, before anything is dialed.
@@ -1904,17 +1906,8 @@ async fn serve_proxied_request(
         session_name: resolved.session_name.take(),
         session_token,
         unclaimed_until_ms: resolved.unclaimed_until_ms,
+        network: Default::default(),
     };
-    // The network access gate, before anything is dialed.
-    if let Some(refused) = proxy::network_gate::refusal(
-        &proxy_ctx,
-        &target.host,
-        req.method().as_str(),
-        req.uri().path(),
-        &resolved.network_site(&target.host),
-    ) {
-        return Ok(refused);
-    }
     serve_resolved(
         req,
         target,
@@ -1954,7 +1947,7 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
     req: Request<B>,
     target: common::proxy_target::ProxyTarget,
     scheme: &'static str,
-    proxy_ctx: ProxyContext,
+    mut proxy_ctx: ProxyContext,
     mut resolved: connect::ConnectResponse,
     pins: connect::ServicePins<'_>,
     exec_run: Option<&common::exec_run::ExecRun>,
@@ -1970,6 +1963,21 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
     let req_path = req.uri().path_and_query().map(|pq| pq.to_string());
     let req_method = req.method().clone();
     let start = std::time::Instant::now();
+
+    // The network access gate, before anything is dialed: every plain-HTTP
+    // request and every kept call a person approved passes here, judged on
+    // this resolution (a policy change since the call was kept counts).
+    if let Some(refused) = proxy::network_gate::refusal(
+        &proxy_ctx,
+        &hostname,
+        req_method.as_str(),
+        req.uri().path(),
+        &resolved.network_site(&hostname),
+    ) {
+        return Ok(refused);
+    }
+    // Every dial this request makes is judged under the same policy.
+    proxy_ctx.network = Arc::new(std::mem::take(&mut resolved.network));
 
     // Custom secrets filling the same slot are disambiguated first (same law
     // as the MITM path, `mitm::resolve_rules`).

@@ -416,6 +416,7 @@ mod tests {
             session_name: None,
             session_token: "test-token".to_string(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         };
         let cache = cache::in_memory();
         let host = format!("{}:443", egress::NEVER_ANSWERS);
@@ -470,6 +471,7 @@ mod tests {
             session_token: "test-token".to_string(),
             // 22 Dec 2026, 10:00 UTC.
             unclaimed_until_ms: Some(1_797_933_600_000),
+            network: Default::default(),
         };
         let cache = cache::in_memory();
         let host = format!("{}:443", egress::NEVER_ANSWERS);

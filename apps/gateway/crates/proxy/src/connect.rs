@@ -2699,7 +2699,15 @@ impl PolicyEngineExt for PolicyEngine {
         // so the per-request pre-check is DB-free. "All available" with the
         // default app access hook.
         let reachable_apps = reachable_apps(self, session).await;
-        let serves_host = has_credentials || credential_unavailable.is_some() || llm_key_unread;
+        // A host-bound connection (JFrog, Snowflake: one tenant's host
+        // inside the provider's zone) serves only the host it is bound to,
+        // so `evil.jfrog.io` is not served by `mycompany.jfrog.io`'s key.
+        let serves_host = !injection_rules.is_empty()
+            || app_connections
+                .iter()
+                .any(|c| connection_serves_host(c, hostname))
+            || credential_unavailable.is_some()
+            || llm_key_unread;
 
         Ok(ConnectResponse {
             intercept: has_credentials
@@ -4579,6 +4587,22 @@ pub fn alias_host_choices(rows: &[db::AppConnectionRow]) -> Option<Vec<ServiceCh
     )
 }
 
+/// Whether `conn` is a credential for `hostname` itself, for the network
+/// gate's served-host pass. A connection whose provider binds a host
+/// (`credential_host_field`) serves only the host in its non-secret
+/// `metadata.bound_host`; any other serves every host it matched.
+fn connection_serves_host(conn: &db::AppConnectionRow, hostname: &str) -> bool {
+    if apps::credential_host_field(&conn.provider, hostname).is_none() {
+        return true;
+    }
+    conn.metadata
+        .as_ref()
+        .and_then(|m| m.get(apps::BOUND_HOST_METADATA_KEY))
+        .and_then(|v| v.as_str())
+        .map(apps::normalize_host)
+        .is_some_and(|bound| bound == apps::normalize_host(hostname))
+}
+
 /// Whether a stored bound host may be echoed to the agent as "go here": a
 /// bare hostname inside `provider`'s own injecting zone. A typo'd, foreign,
 /// or URL-shaped value is never handed out as a destination.
@@ -4974,6 +4998,7 @@ mod tests {
                 session_name: None,
                 session_token: "test-token".to_string(),
                 unclaimed_until_ms: None,
+                network: Default::default(),
             };
             let held = HeldRequest {
                 proxy_ctx: &ctx,
@@ -6182,6 +6207,27 @@ mod tests {
             let choices = alias_host_choices(&[row]).expect("one choice");
             assert_eq!(choices[0].host, None, "{raw}");
         }
+    }
+
+    /// The network gate's served-host pass: a host-bound connection serves
+    /// only its own bound host, never another tenant's in the same zone.
+    #[test]
+    fn host_bound_connection_serves_only_its_bound_host() {
+        let row = |bound: Option<&str>| db::AppConnectionRow {
+            id: "c".into(),
+            provider: "salesforce".into(),
+            scope: "workspace".into(),
+            owner_org_id: "org_1".into(),
+            metadata: bound.map(|b| serde_json::json!({ "bound_host": b })),
+            ..Default::default()
+        };
+        let bound = row(Some("Acme.my.salesforce.com"));
+        assert!(connection_serves_host(&bound, "acme.my.salesforce.com"));
+        assert!(!connection_serves_host(&bound, "evil.my.salesforce.com"));
+        assert!(!connection_serves_host(
+            &row(None),
+            "acme.my.salesforce.com"
+        ));
     }
 
     /// A connection row with REAL encrypted credentials, so resolution walks

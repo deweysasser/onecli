@@ -127,6 +127,7 @@ mod tests {
             session_name: None,
             session_token: "test-token".into(),
             unclaimed_until_ms,
+            network: Default::default(),
         }
     }
 

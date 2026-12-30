@@ -427,6 +427,7 @@ async fn gateway(
         session_name: None,
         session_token: "session-token".to_string(),
         unclaimed_until_ms: None,
+        network: Default::default(),
     });
     tokio::spawn(async move {
         let (stream, _) = listener.accept().await.expect("accept");

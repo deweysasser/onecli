@@ -393,6 +393,7 @@ mod tests {
             session_name: None,
             session_token: "not-a-onecli-token".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 

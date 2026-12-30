@@ -217,6 +217,7 @@ mod tests {
             session_name: None,
             session_token: String::new(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 

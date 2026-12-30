@@ -24,6 +24,18 @@ pub fn refusal(
     path: &str,
     decision: &netaccess::Decision,
 ) -> Option<Response<axum::body::Body>> {
+    refusal_forward(proxy_ctx, host, method, path, decision)
+        .map(|resp| resp.map(axum::body::Body::new))
+}
+
+/// [`refusal`], with the body type the forward path answers with.
+pub fn refusal_forward(
+    proxy_ctx: &ProxyContext,
+    host: &str,
+    method: &str,
+    path: &str,
+    decision: &netaccess::Decision,
+) -> Option<Response<ForwardResponseBody>> {
     if decision.allowed {
         return None;
     }
@@ -42,8 +54,7 @@ pub fn refusal(
         });
         telemetry::on_request(meta.into_event());
     }
-    let resp: Response<ForwardResponseBody> = response::network_blocked(host, decision);
-    Some(resp.map(axum::body::Body::new))
+    Some(response::network_blocked(host, decision))
 }
 
 #[cfg(test)]
@@ -59,6 +70,7 @@ mod tests {
             session_name: None,
             session_token: String::new(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 

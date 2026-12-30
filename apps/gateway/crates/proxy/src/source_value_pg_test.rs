@@ -621,6 +621,7 @@ impl LlmWorld {
             session_name: None,
             session_token: self.token.clone(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 

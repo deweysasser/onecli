@@ -987,6 +987,7 @@ mod would_allow_tests {
             session_name: None,
             session_token: "not-a-onecli-token".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 
@@ -1104,6 +1105,7 @@ mod carried_services_tests {
             session_name: None,
             session_token: "not-a-onecli-token".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 
@@ -1258,6 +1260,7 @@ mod secret_read_floor_tests {
             session_name: None,
             session_token: "not-a-onecli-token".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 
@@ -1685,6 +1688,7 @@ mod preview_with_body_tests {
             session_name: None,
             session_token: "not-a-onecli-token".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 

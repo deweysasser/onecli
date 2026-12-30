@@ -43,6 +43,10 @@ pub struct ProxyContext {
     /// milliseconds since the epoch (`db::SessionRow::unclaimed_until_ms`).
     /// `None` for every organization a person has.
     pub unclaimed_until_ms: Option<i64>,
+    /// The session's network access policy, for every dial its traffic
+    /// makes (`proxy::egress::resolve_for`). The default is upstream's
+    /// behaviour: public addresses only, as the operator allowlist permits.
+    pub network: std::sync::Arc<netaccess::NetworkPolicy>,
 }
 
 impl ProxyContext {
@@ -65,6 +69,7 @@ impl ProxyContext {
             session_name: Some(session_name.to_string()),
             session_token: String::new(),
             unclaimed_until_ms,
+            network: Default::default(),
         }
     }
 }
@@ -369,6 +374,7 @@ mod tests {
             session_name: None,
             session_token: "oc_agent_aaaaaaaaaaaa_the-secret-part".into(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         };
         let shown = format!("{ctx:?}");
         assert!(!shown.contains("the-secret-part"), "{shown}");

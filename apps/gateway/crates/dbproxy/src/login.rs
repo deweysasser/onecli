@@ -184,6 +184,7 @@ pub async fn authorize(
         session_name: resolved.session_name.clone(),
         session_token: session_token.to_string(),
         unclaimed_until_ms: resolved.unclaimed_until_ms,
+        network: Default::default(),
     };
     Ok(Login {
         proxy_ctx,

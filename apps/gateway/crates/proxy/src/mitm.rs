@@ -372,6 +372,18 @@ fn resolved_or_answer(
                 secret_choices,
             })
         }
+        Ok(ResolveResult::NetworkBlocked(decision)) => {
+            match super::network_gate::refusal_forward(
+                ctx,
+                host,
+                request.method.as_str(),
+                &request.path,
+                &decision,
+            ) {
+                Some(resp) => resp,
+                None => unreachable!("a NetworkBlocked decision is a refusal"),
+            }
+        }
         Ok(ResolveResult::Ambiguous(connections)) => response::multiple_services(&connections),
         Ok(ResolveResult::MultipleProviders(connections)) => {
             response::multiple_services(&connections)
@@ -687,6 +699,9 @@ enum ResolveResult {
     },
     /// The connection serving this request must be reconnected by the user.
     NeedsReconnect(ServiceChoice),
+    /// The network access policy refuses this host (re-read per request, so
+    /// a policy change reaches an open tunnel within the cache's lifetime).
+    NetworkBlocked(netaccess::Decision),
 }
 
 /// Resolve injection + policy rules from cache, with per-request app connection
@@ -785,6 +800,10 @@ async fn assemble_rules(
     pins: connect::ServicePins<'_>,
     request_path: Option<&str>,
 ) -> Result<ResolveResult, crate::connect::ConnectError> {
+    let network = resp.network_site(hostname);
+    if !network.allowed {
+        return Ok(ResolveResult::NetworkBlocked(network));
+    }
     let service_id = pins.choose(&resp.injection_rules, &resp.app_connections);
     // A pin that names nothing here is refused before anything is chosen,
     // whatever else could serve the request.
@@ -1130,6 +1149,7 @@ mod tests {
             session_name: None,
             session_token: TOKEN.to_string(),
             unclaimed_until_ms: None,
+            network: Default::default(),
         }
     }
 
@@ -1259,6 +1279,29 @@ mod tests {
             header: None,
             proxy_user: Some(pin),
         }
+    }
+
+    /// The network gate is re-read per request inside a tunnel: a policy
+    /// that now refuses the host answers the next request.
+    #[tokio::test]
+    async fn network_policy_refuses_inside_open_tunnel() {
+        let store = cache::in_memory();
+        let resp = ConnectResponse {
+            workspace_id: Some("p1".to_string()),
+            organization_id: Some("o1".to_string()),
+            network: netaccess::NetworkPolicy {
+                org_mode: netaccess::Mode::None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let key = crate::connect::connect_cache_key("o1", "p1", SESSION, HOST);
+        crate::connect::seed_connect_cache(store.as_ref(), "o1", &key, TOKEN, &resp).await;
+        let result = resolve(&store, None, "/x").await;
+        assert!(
+            matches!(result, ResolveResult::NetworkBlocked(ref d) if !d.allowed),
+            "not blocked"
+        );
     }
 
     #[tokio::test]
