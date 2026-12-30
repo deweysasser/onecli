@@ -372,18 +372,13 @@ fn resolved_or_answer(
                 secret_choices,
             })
         }
-        Ok(ResolveResult::NetworkBlocked(decision)) => {
-            match super::network_gate::refusal_forward(
-                ctx,
-                host,
-                request.method.as_str(),
-                &request.path,
-                &decision,
-            ) {
-                Some(resp) => resp,
-                None => unreachable!("a NetworkBlocked decision is a refusal"),
-            }
-        }
+        Ok(ResolveResult::NetworkBlocked(decision)) => super::network_gate::refused_forward(
+            ctx,
+            host,
+            request.method.as_str(),
+            &request.path,
+            &decision,
+        ),
         Ok(ResolveResult::Ambiguous(connections)) => response::multiple_services(&connections),
         Ok(ResolveResult::MultipleProviders(connections)) => {
             response::multiple_services(&connections)
