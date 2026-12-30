@@ -119,7 +119,17 @@ mod pg_tests {
     /// `(org, machine)`.
     async fn world(pool: &PgPool, p: &str) -> (String, String) {
         let (org, vault, machine) = (format!("{p}org"), format!("{p}v"), format!("{p}m"));
-        exec(pool, "DELETE FROM organizations WHERE id = $1", &[&org]).await;
+        // A rerun starts clean: children first, the organization last.
+        for sql in [
+            "DELETE FROM network_site_entries WHERE organization_id = $1",
+            "DELETE FROM machine_network_policies WHERE organization_id = $1",
+            "DELETE FROM org_network_policies WHERE organization_id = $1",
+            "DELETE FROM identities WHERE organization_id = $1",
+            "DELETE FROM vaults WHERE organization_id = $1",
+            "DELETE FROM organizations WHERE id = $1",
+        ] {
+            exec(pool, sql, &[&org]).await;
+        }
         exec(
             pool,
             "INSERT INTO organizations (id, name, slug, updated_at) VALUES ($1, $1, $1, now())",
