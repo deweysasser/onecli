@@ -319,3 +319,90 @@ fn hostname_remove_keeps_internal_shut_despite_address_allow() {
     assert!(!p.admits_addr("nas.tail1234.ts.net", ip("100.101.102.103"), true, false));
     assert!(p.admits_addr("other.tail1234.ts.net", ip("100.101.102.103"), true, false));
 }
+
+// ── Per-level precedence ───────────────────────────────────────────────
+
+#[test]
+fn machine_name_allow_beats_org_address_remove() {
+    let p = NetworkPolicy {
+        org_mode: Mode::All,
+        org_entries: vec![remove("10.0.0.0/8")],
+        machine: machine(MachineMode::Inherit, vec![allow("nas.corp.example")]),
+    };
+    assert!(p.admits_addr("nas.corp.example", ip("10.1.2.3"), true, false));
+    // Another name on the same range: no machine entry, the org remove decides.
+    assert!(!p.admits_addr("other.corp.example", ip("10.1.2.3"), true, false));
+}
+
+#[test]
+fn machine_name_allow_beats_org_address_remove_on_public_addr() {
+    let p = NetworkPolicy {
+        org_mode: Mode::All,
+        org_entries: vec![remove("203.0.113.0/24")],
+        machine: machine(MachineMode::Inherit, vec![allow("example.com")]),
+    };
+    assert!(p.admits_addr("example.com", ip("203.0.113.7"), false, false));
+    assert!(!p.admits_addr("example.net", ip("203.0.113.7"), false, false));
+}
+
+#[test]
+fn machine_remove_beats_org_allow() {
+    // Machine removes the range, org allows the name.
+    let p = NetworkPolicy {
+        org_mode: Mode::None,
+        org_entries: vec![allow("nas.corp.example")],
+        machine: machine(MachineMode::Inherit, vec![remove("10.0.0.0/8")]),
+    };
+    assert!(!p.admits_addr("nas.corp.example", ip("10.1.2.3"), true, false));
+    // Machine removes a public range, org allows the name.
+    let p = NetworkPolicy {
+        org_mode: Mode::None,
+        org_entries: vec![allow("example.com")],
+        machine: machine(MachineMode::Inherit, vec![remove("203.0.113.0/24")]),
+    };
+    assert!(!p.admits_addr("example.com", ip("203.0.113.7"), false, false));
+}
+
+#[test]
+fn machine_name_allow_does_not_open_metadata() {
+    let p = NetworkPolicy {
+        org_mode: Mode::All,
+        org_entries: vec![allow("169.254.169.254")],
+        machine: machine(MachineMode::Inherit, vec![allow("meta.example")]),
+    };
+    // The machine level decides, and a name is not an exact-IP grant.
+    assert!(!p.admits_addr("meta.example", ip("169.254.169.254"), true, true));
+    assert!(p.admits_addr("169.254.169.254", ip("169.254.169.254"), true, true));
+}
+
+#[test]
+fn is_default_covers_machine_all_without_entries() {
+    let base = NetworkPolicy::default();
+    for (m, default) in [
+        (None, true),
+        (machine(MachineMode::Inherit, vec![]), true),
+        (machine(MachineMode::All, vec![]), true),
+        (machine(MachineMode::None, vec![]), false),
+        (machine(MachineMode::All, vec![allow("example.com")]), false),
+        (
+            machine(MachineMode::Inherit, vec![remove("example.com")]),
+            false,
+        ),
+    ] {
+        let p = NetworkPolicy {
+            machine: m.clone(),
+            ..base.clone()
+        };
+        assert_eq!(p.is_default(), default, "{m:?}");
+    }
+    let with_org_entry = NetworkPolicy {
+        org_entries: vec![allow("example.com")],
+        ..base.clone()
+    };
+    assert!(!with_org_entry.is_default());
+    let org_none = NetworkPolicy {
+        org_mode: Mode::None,
+        ..base
+    };
+    assert!(!org_none.is_default());
+}

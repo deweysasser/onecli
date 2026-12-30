@@ -171,15 +171,14 @@ fn best(entries: &[Entry], spec: impl Fn(&Pattern) -> Option<(u8, usize)>) -> Op
 }
 
 impl NetworkPolicy {
-    /// Org `all`, no entries, and a machine (if any) on `inherit` with none:
-    /// exactly upstream's behaviour.
+    /// Org `all`, no entries, and a machine (if any) on `inherit` or `all`
+    /// with none: exactly upstream's behaviour.
     pub fn is_default(&self) -> bool {
         self.org_mode == Mode::All
             && self.org_entries.is_empty()
-            && self
-                .machine
-                .as_ref()
-                .is_none_or(|m| m.mode == MachineMode::Inherit && m.entries.is_empty())
+            && self.machine.as_ref().is_none_or(|m| {
+                matches!(m.mode, MachineMode::Inherit | MachineMode::All) && m.entries.is_empty()
+            })
     }
 
     fn levels(&self) -> impl Iterator<Item = (Level, &[Entry])> {
@@ -190,18 +189,21 @@ impl NetworkPolicy {
             .chain(std::iter::once((Level::Org, self.org_entries.as_slice())))
     }
 
-    /// The most specific entry matching `host` as a name, or as an address
-    /// when it is an IP literal: machine level first, then org.
-    fn host_entry(&self, host: &str) -> Option<(Level, &Entry)> {
+    /// The most specific entry of one level matching `host` as a name, or
+    /// as an address when it is an IP literal.
+    fn host_entry_in<'a>(entries: &'a [Entry], host: &str) -> Option<&'a Entry> {
         let name = normalize_host(host);
         let literal = name.parse::<IpAddr>().ok();
-        self.levels().find_map(|(level, entries)| {
-            best(entries, |p| match literal {
-                Some(addr) => p.addr_specificity(addr),
-                None => p.name_specificity(&name),
-            })
-            .map(|e| (level, e))
+        best(entries, |p| match literal {
+            Some(addr) => p.addr_specificity(addr),
+            None => p.name_specificity(&name),
         })
+    }
+
+    /// The most specific entry matching `host`: machine level first, then org.
+    fn host_entry(&self, host: &str) -> Option<(Level, &Entry)> {
+        self.levels()
+            .find_map(|(level, entries)| Self::host_entry_in(entries, host).map(|e| (level, e)))
     }
 
     /// Whether the session may reach `host` at all. `serves_host`: the
@@ -234,9 +236,6 @@ impl NetworkPolicy {
         }
     }
 
-    /// Whether the policy names any address (IP or CIDR) entry, at either
-    /// level. Such a policy can refuse a public address, so a dial must be
-    /// pinned to the addresses it checked.
     /// Whether this policy can judge an address differently from the
     /// operator guard alone: some entry allows (a host or address grant may
     /// open an internal address) or names an address (a remove may close a
@@ -249,6 +248,9 @@ impl NetworkPolicy {
         })
     }
 
+    /// Whether the policy names any address (IP or CIDR) entry, at either
+    /// level. Such a policy can refuse a public address, so a dial must be
+    /// pinned to the addresses it checked.
     pub fn has_address_entries(&self) -> bool {
         self.levels()
             .any(|(_, entries)| entries.iter().any(|e| e.pattern.is_address()))
@@ -257,27 +259,37 @@ impl NetworkPolicy {
     /// Whether the gateway may dial `addr` for `host`. `restricted`: the
     /// destination guard classifies the address as non-public. `metadata`:
     /// it is a cloud instance-metadata address.
+    ///
+    /// Levels decide in turn, machine then org. At a level, the most
+    /// specific entry matching the host name and the most specific matching
+    /// the address are both consulted: either removing refuses; otherwise
+    /// an allow lets that level decide. Only a level with neither falls
+    /// through. A name remove judges only an internal address: for a public
+    /// one the site check has already spoken (a served host passes it).
+    /// An internal address needs an allow (a metadata address an exact-IP
+    /// one); with no entry at any level only a public address passes.
     pub fn admits_addr(&self, host: &str, addr: IpAddr, restricted: bool, metadata: bool) -> bool {
         let addr = canonical_ip(addr);
-        let by_addr = self
-            .levels()
-            .find_map(|(_, entries)| best(entries, |p| p.addr_specificity(addr)));
-        if by_addr.is_some_and(|e| e.action == Action::Remove) {
-            return false;
-        }
-        if !restricted {
+        for (_, entries) in self.levels() {
+            let by_addr = best(entries, |p| p.addr_specificity(addr));
+            let by_name = Self::host_entry_in(entries, host)
+                .filter(|e| restricted || e.action == Action::Allow);
+            if by_addr.is_none() && by_name.is_none() {
+                continue;
+            }
+            if [by_addr, by_name]
+                .iter()
+                .flatten()
+                .any(|e| e.action == Action::Remove)
+            {
+                return false;
+            }
+            if metadata {
+                return by_addr.is_some_and(|e| e.pattern == Pattern::Ip { ip: addr });
+            }
             return true;
         }
-        // An internal address needs an allow, and a removed host name keeps
-        // it shut whatever address entry would open it.
-        let by_name = self.host_entry(host).map(|(_, e)| e.action);
-        if by_name == Some(Action::Remove) {
-            return false;
-        }
-        if metadata {
-            return by_addr.is_some_and(|e| e.pattern == Pattern::Ip { ip: addr });
-        }
-        by_addr.is_some() || by_name == Some(Action::Allow)
+        !restricted
     }
 }
 
