@@ -45,8 +45,8 @@ import { VAULT_AUTH } from "./vaults";
  * never opened by a mode: only an `allow` entry that names them opens them.
  * Cloud metadata needs the exact IP.
  *
- * The organization's routes are for its admins. A machine's are for
- * whoever can use its vault (read) and whoever manages it (change).
+ * Every write is for the organization's admins. A machine's network is
+ * read by whoever can use its vault.
  */
 
 const ORG_AUTH = { requireWorkspace: false } as const;
@@ -244,9 +244,12 @@ export const setMachineNetworkModeRoute = v2Route({
   path: "/machines/{id}/network",
   auth: "user",
   authOptions: VAULT_AUTH,
+  // Network access is the organization's to set: a vault manager does
+  // not open sites (or internal addresses) for their own machines.
+  role: "admin",
   summary: "Set a machine identity's network mode",
   description:
-    "all, none, or inherit (the organization's mode decides). For whoever manages the machine's vault.",
+    "all, none, or inherit (the organization's mode decides). For organization admins.",
   request: {
     params: idParams("The machine identity's id."),
     body: {
@@ -269,9 +272,12 @@ export const addMachineNetworkEntryRoute = v2Route({
   path: "/machines/{id}/network/entries",
   auth: "user",
   authOptions: VAULT_AUTH,
+  // Network access is the organization's to set: a vault manager does
+  // not open sites (or internal addresses) for their own machines.
+  role: "admin",
   summary: "Allow or remove a site for a machine identity",
   description:
-    "Adds one site entry for this machine only. It decides before the organization's entries. For whoever manages the machine's vault.",
+    "Adds one site entry for this machine only. It decides before the organization's entries. For organization admins.",
   request: {
     params: idParams("The machine identity's id."),
     body: {
@@ -296,8 +302,11 @@ export const deleteMachineNetworkEntryRoute = v2Route({
   path: "/machines/{id}/network/entries/{entryId}",
   auth: "user",
   authOptions: VAULT_AUTH,
+  // Network access is the organization's to set: a vault manager does
+  // not open sites (or internal addresses) for their own machines.
+  role: "admin",
   summary: "Delete a site entry of a machine identity",
-  description: "For whoever manages the machine's vault.",
+  description: "For organization admins.",
   request: { params: machineEntryParams },
   responses: {
     204: { description: "Deleted." },

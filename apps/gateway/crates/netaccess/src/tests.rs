@@ -273,6 +273,9 @@ fn pattern_vectors() {
         let p = parse_pattern(&raw).unwrap_or_else(|e| panic!("{raw:?} rejected: {e}"));
         assert_eq!(p.canonical(), canonical, "canonical of {raw:?}");
         assert_eq!(p.kind(), kind, "kind of {raw:?}");
+        // What is stored parses again to itself: the gateway loads it.
+        let again = parse_pattern(&canonical).unwrap_or_else(|e| panic!("{canonical:?}: {e}"));
+        assert_eq!(again.canonical(), canonical, "re-parse of {canonical:?}");
     }
     for raw in v.invalid {
         assert!(parse_pattern(&raw).is_err(), "{raw:?} accepted");

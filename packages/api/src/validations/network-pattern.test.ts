@@ -22,6 +22,8 @@ const VECTORS = JSON.parse(
 describe("parseNetworkPattern", () => {
   it.each(VECTORS.valid)("accepts %j as %j (%s)", (input, pattern, kind) => {
     expect(parseNetworkPattern(input)).toEqual({ pattern, kind });
+    // What is stored parses again to itself: the gateway loads it.
+    expect(parseNetworkPattern(pattern)).toEqual({ pattern, kind });
   });
 
   it.each(VECTORS.invalid)("refuses %j", (input) => {

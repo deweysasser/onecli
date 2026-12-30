@@ -236,6 +236,14 @@ export const parseNetworkPattern = (raw: string): NetworkPattern => {
     if (prefix > max) throw refuse(MESSAGES.badPrefix);
     if (prefix === max) return { pattern: format(net), kind: "ip" };
     const masked = mask(net, prefix);
+    // Masking can land in an embedding prefix (`64:ff9b:1::/32` is
+    // `64:ff9b::/32`): refused too, so a stored range always parses again.
+    if (
+      masked.length === 16 &&
+      (embeddedV4(masked) || inEmbeddingRange(masked))
+    ) {
+      throw refuse(MESSAGES.invalid);
+    }
     const floor = net.length === 4 ? 8 : 16;
     if (prefix < floor && !whollyRestricted(masked, prefix)) {
       throw refuse(MESSAGES.tooWide);

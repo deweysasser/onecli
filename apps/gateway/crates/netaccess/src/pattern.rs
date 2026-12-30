@@ -235,6 +235,13 @@ pub fn parse_pattern(raw: &str) -> Result<Pattern, PatternError> {
             return Ok(Pattern::Ip { ip: net });
         }
         let net = mask(net, prefix);
+        // Masking can land in an embedding prefix (`64:ff9b:1::/32` is
+        // `64:ff9b::/32`): refused too, so a stored range always parses again.
+        if let IpAddr::V6(v6) = net {
+            if embedded_v4(&v6).is_some() || in_embedding_range(&v6) {
+                return Err(PatternError::Invalid);
+            }
+        }
         let floor = if net.is_ipv4() { 8 } else { 16 };
         if prefix < floor && !wholly_restricted(net, prefix) {
             return Err(PatternError::TooWide);

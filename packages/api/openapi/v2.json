@@ -10980,7 +10980,7 @@
         }
       },
       "put": {
-        "description": "all, none, or inherit (the organization's mode decides). For whoever manages the machine's vault.",
+        "description": "all, none, or inherit (the organization's mode decides). For organization admins.",
         "parameters": [
           {
             "description": "The machine identity's id.",
@@ -11100,13 +11100,13 @@
             "personSession"
           ],
           "keyPermission": "manage",
-          "role": "member"
+          "role": "admin"
         }
       }
     },
     "/v2/machines/{id}/network/entries": {
       "post": {
-        "description": "Adds one site entry for this machine only. It decides before the organization's entries. For whoever manages the machine's vault.",
+        "description": "Adds one site entry for this machine only. It decides before the organization's entries. For organization admins.",
         "parameters": [
           {
             "description": "Optional. 1 to 255 visible characters. A retry with the same key, path and body returns the first answer (with Idempotent-Replayed: true) for 24 hours. The same key with another path or body is 422 idempotency_conflict.",
@@ -11247,13 +11247,13 @@
             "personSession"
           ],
           "keyPermission": "manage",
-          "role": "member"
+          "role": "admin"
         }
       }
     },
     "/v2/machines/{id}/network/entries/{entryId}": {
       "delete": {
-        "description": "For whoever manages the machine's vault.",
+        "description": "For organization admins.",
         "parameters": [
           {
             "description": "The machine identity's id.",
@@ -11368,7 +11368,7 @@
             "personSession"
           ],
           "keyPermission": "manage",
-          "role": "member"
+          "role": "admin"
         }
       }
     },

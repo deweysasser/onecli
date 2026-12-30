@@ -288,7 +288,7 @@ describe.skipIf(!PROOF_URL)("network routes (real PostgreSQL)", () => {
     ).toBe(0);
   });
 
-  it("a machine's network: read by its vault's users, changed by its managers", async () => {
+  it("a machine's network: read by its vault's users, changed only by org admins", async () => {
     const read = await call(as(MEMBER), "GET", `/machines/${MACHINE}/network`);
     expect(read.status).toBe(200);
     expect(read.json).toEqual({
@@ -307,14 +307,26 @@ describe.skipIf(!PROOF_URL)("network routes (real PostgreSQL)", () => {
     );
     expect(byMember.status).toBe(403);
 
-    const set = await call(as(MANAGER), "PUT", `/machines/${MACHINE}/network`, {
+    // A vault manager does not open sites for their own machines.
+    const byManager = await call(
+      as(MANAGER),
+      "POST",
+      `/machines/${MACHINE}/network/entries`,
+      { pattern: "10.0.0.0/8", action: "allow" },
+    );
+    expect(byManager.status).toBe(403);
+    expect(
+      await db.networkSiteEntry.count({ where: { identityId: MACHINE } }),
+    ).toBe(0);
+
+    const set = await call(as(OWNER), "PUT", `/machines/${MACHINE}/network`, {
       mode: "none",
     });
     expect(set.status).toBe(200);
     expect(set.json.mode).toBe("none");
 
     const added = await call(
-      as(MANAGER),
+      as(OWNER),
       "POST",
       `/machines/${MACHINE}/network/entries`,
       { pattern: "fd7a:115c:a1e0::/48", action: "allow" },
@@ -338,7 +350,7 @@ describe.skipIf(!PROOF_URL)("network routes (real PostgreSQL)", () => {
     expect(wrongLevel.status).toBe(404);
 
     const gone = await call(
-      as(MANAGER),
+      as(OWNER),
       "DELETE",
       `/machines/${MACHINE}/network/entries/${String(added.json.id)}`,
     );
