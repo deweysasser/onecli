@@ -1021,49 +1021,98 @@ impl reqwest::dns::Resolve for RefusingResolver {
     }
 }
 
-/// The most pinned clients kept. Past it the cache starts over: a client is
-/// cheap to rebuild, and a session cannot grow memory without bound by
-/// asking for many hosts.
+/// The most pinned clients kept. Past it the least recently used one is
+/// dropped: a client is cheap to rebuild, and a session cannot grow memory
+/// without bound by asking for many hosts.
 const PINNED_MAX: usize = 256;
 
-fn pinned_clients() -> &'static std::sync::Mutex<std::collections::HashMap<PinKey, reqwest::Client>>
-{
-    static PINNED: OnceLock<std::sync::Mutex<std::collections::HashMap<PinKey, reqwest::Client>>> =
-        OnceLock::new();
+/// The pinned clients, each with the moment (a counter) it was last used.
+#[derive(Default)]
+struct Pinned {
+    clients: std::collections::HashMap<PinKey, (reqwest::Client, u64)>,
+    clock: u64,
+}
+
+impl Pinned {
+    fn get(&mut self, key: &PinKey) -> Option<reqwest::Client> {
+        self.clock += 1;
+        let now = self.clock;
+        self.clients.get_mut(key).map(|(client, used)| {
+            *used = now;
+            client.clone()
+        })
+    }
+
+    /// Keep `client` under `key`, unless one was kept there meanwhile:
+    /// that one is returned instead, so every caller shares one pool.
+    fn insert(&mut self, key: PinKey, client: reqwest::Client) -> reqwest::Client {
+        if let Some(kept) = self.get(&key) {
+            return kept;
+        }
+        if self.clients.len() >= PINNED_MAX {
+            let oldest = self
+                .clients
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone());
+            if let Some(oldest) = oldest {
+                self.clients.remove(&oldest);
+            }
+        }
+        self.clients.insert(key, (client.clone(), self.clock));
+        client
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.clients.len()
+    }
+
+    #[cfg(test)]
+    fn contains_key(&self, key: &PinKey) -> bool {
+        self.clients.contains_key(key)
+    }
+
+    #[cfg(test)]
+    fn keys(&self) -> impl Iterator<Item = &PinKey> {
+        self.clients.keys()
+    }
+}
+
+fn pinned_clients() -> &'static std::sync::Mutex<Pinned> {
+    static PINNED: OnceLock<std::sync::Mutex<Pinned>> = OnceLock::new();
     PINNED.get_or_init(Default::default)
 }
 
 /// A client that dials `host` only at `addrs`, the addresses a session's
 /// policy admitted, so what was checked is what is connected. Kept per
-/// (verification, host, addresses): its pool then never holds a connection
-/// another session's addresses did not admit.
+/// (verification, host, address set): its pool then never holds a
+/// connection another session's addresses did not admit.
 pub fn pinned_client(
     accept_invalid_certs: bool,
     host: &str,
     addrs: &[SocketAddr],
 ) -> reqwest::Client {
     let host = normalize_host(host);
-    let key: PinKey = (accept_invalid_certs, host.clone(), addrs.to_vec());
-    let mut cache = pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(client) = cache.get(&key) {
-        return client.clone();
+    let mut addrs = addrs.to_vec();
+    addrs.sort_unstable();
+    addrs.dedup();
+    let key: PinKey = (accept_invalid_certs, host.clone(), addrs);
+    let lock = || pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = lock().get(&key) {
+        return client;
     }
-    if cache.len() >= PINNED_MAX {
-        cache.clear();
-    }
-    // Both spellings reqwest may look up (`host` and the fully qualified
-    // `host.`), and no resolver behind them: a name the overrides miss is
-    // refused, never resolved again unjudged.
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .danger_accept_invalid_certs(accept_invalid_certs)
+    // Built outside the lock. The shared client's settings, then both
+    // spellings reqwest may look up (`host` and the fully qualified
+    // `host.`) and no resolver behind them (this replaces the guard's): a
+    // name the overrides miss is refused, never resolved again unjudged.
+    let client = client_builder(accept_invalid_certs)
         .dns_resolver(Arc::new(RefusingResolver))
-        .resolve_to_addrs(&host, addrs)
-        .resolve_to_addrs(&format!("{host}."), addrs)
+        .resolve_to_addrs(&host, &key.2)
+        .resolve_to_addrs(&format!("{host}."), &key.2)
         .build()
         .expect("build pinned HTTP client");
-    cache.insert(key, client.clone());
-    client
+    lock().insert(key, client)
 }
 
 /// Whether upstream certificates for `host` go unchecked: the operator's
@@ -1761,6 +1810,46 @@ mod tests {
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![a])));
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![b])));
         assert!(cache.contains_key(&(true, "pin-test.example".into(), vec![a])));
+    }
+
+    #[test]
+    fn pinned_client_key_ignores_address_order() {
+        let a: SocketAddr = "192.0.2.11:443".parse().unwrap();
+        let b: SocketAddr = "192.0.2.12:443".parse().unwrap();
+        pinned_client(false, "order-test.example", &[b, a, b]);
+        pinned_client(false, "order-test.example", &[a, b]);
+        let cache = pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
+        let keys: Vec<_> = cache
+            .keys()
+            .filter(|(_, host, _)| host == "order-test.example")
+            .collect();
+        assert_eq!(
+            keys,
+            vec![&(false, "order-test.example".to_string(), vec![a, b])]
+        );
+    }
+
+    #[test]
+    fn pinned_cache_evicts_one_at_the_cap_and_keeps_the_recent() {
+        let kept: SocketAddr = "192.0.2.99:443".parse().unwrap();
+        pinned_client(false, "cap-kept.example", &[kept]);
+        for i in 0..(PINNED_MAX + 50) {
+            let addr = SocketAddr::from(([198, 51, (i / 250) as u8, (i % 250) as u8], 443));
+            pinned_client(false, "cap-test.example", &[addr]);
+            // Used all along: never the one evicted.
+            pinned_client(false, "cap-kept.example", &[kept]);
+            assert!(
+                pinned_clients()
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .len()
+                    <= PINNED_MAX
+            );
+        }
+        let cache = pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
+        // Full, not started over.
+        assert_eq!(cache.len(), PINNED_MAX);
+        assert!(cache.contains_key(&(false, "cap-kept.example".into(), vec![kept])));
     }
 
     #[tokio::test]
