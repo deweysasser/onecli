@@ -266,7 +266,9 @@ pub async fn handle_websocket(
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(443);
 
-    let upstream_io = match connect_upstream_tls(hostname, port, connector).await {
+    let upstream_io = match connect_upstream_tls(&proxy_ctx.network, hostname, port, connector)
+        .await
+    {
         Ok(io) => io,
         Err(e) => {
             let Some(refusal) = super::egress::find_guard_refusal_anyhow(&e) else {
@@ -580,13 +582,15 @@ impl std::error::Error for UpstreamUnreached {}
 /// deciding for itself is how this leg came to ignore the operator's
 /// skip-verify settings while the HTTP leg honored them.
 async fn connect_upstream_tls(
+    network: &netaccess::NetworkPolicy,
     hostname: &str,
     port: u16,
     connector: &TlsConnector,
 ) -> Result<TokioIo<tokio_rustls::client::TlsStream<TcpStream>>> {
-    // Guarded dial: resolves, drops non-public addresses, connects to a
-    // checked one — never `TcpStream::connect((host, port))` directly.
-    let tcp = super::egress::connect_tcp(hostname, port)
+    // Guarded dial: resolves, drops what the session's network policy and
+    // the operator guard refuse, connects to a checked address — never
+    // `TcpStream::connect((host, port))` directly.
+    let tcp = super::egress::connect_tcp_for(network, hostname, port)
         .await
         .context("TCP connect to upstream")?;
 
@@ -779,8 +783,13 @@ mod tests {
         let peer_closed = |upstream: std::net::SocketAddr| {
             let connector = connector.clone();
             async move {
-                let Err(error) =
-                    connect_upstream_tls("127.0.0.1", upstream.port(), &connector).await
+                let Err(error) = connect_upstream_tls(
+                    &Default::default(),
+                    "127.0.0.1",
+                    upstream.port(),
+                    &connector,
+                )
+                .await
                 else {
                     panic!("connected to an upstream that never finishes a handshake");
                 };

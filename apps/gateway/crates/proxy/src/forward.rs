@@ -782,12 +782,25 @@ async fn forward_request_metered<B: RequestBody>(
         hooks::record_destination_refused(proxy_ctx, host, method.as_str(), &path, refusal);
         response::guard_refusal(refusal)
     };
-    if let Err(refusal) = super::egress::check_url(super::egress::policy(), &url) {
-        return Ok(refuse_destination(&refusal.into()));
-    }
+    // The session's network policy judges the addresses too: an internal
+    // address it grants is reached through a client pinned to the checked
+    // addresses (`egress::client_for`), anything else through `http_client`
+    // and its guarded resolver as before. IP literals are judged here.
+    let default_port = if scheme == "https" { 443 } else { 80 };
+    let http_client = match super::egress::client_for(
+        &proxy_ctx.network,
+        host,
+        default_port,
+        scheme,
+        http_client,
+    )
+    .await
+    {
+        Ok(client) => client,
+        Err(refusal) => return Ok(refuse_destination(&refusal)),
+    };
     // The gateway's own data stores are refused whatever the allowlist says.
     // The resolver never learns the port, so the check runs here, by port.
-    let default_port = if scheme == "https" { 443 } else { 80 };
     if let Err(refusal) = super::egress::check_own_store(host, default_port).await {
         return Ok(refuse_destination(&refusal));
     }

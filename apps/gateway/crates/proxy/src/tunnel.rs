@@ -208,10 +208,12 @@ pub async fn open(
         return Err(Refusal::Policy(Box::new(resp)));
     }
 
-    // Guarded dial: resolves, drops non-public addresses, connects to a
-    // checked one. The guard's refusal is told apart from a plain dial
-    // failure so the client learns which it was.
-    match tokio::time::timeout(DIAL_TIMEOUT, egress::connect_tcp(hostname, port)).await {
+    // Guarded dial: resolves, drops what the session's network policy and
+    // the operator guard refuse, connects to a checked address. The guard's
+    // refusal is told apart from a plain dial failure so the client learns
+    // which it was.
+    let dial = egress::connect_tcp_for(&proxy_ctx.network, hostname, port);
+    match tokio::time::timeout(DIAL_TIMEOUT, dial).await {
         Ok(Ok(stream)) => Ok(stream),
         Ok(Err(e)) => {
             match egress::find_guard_refusal_anyhow(&e) {

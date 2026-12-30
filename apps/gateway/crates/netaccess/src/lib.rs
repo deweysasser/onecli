@@ -237,6 +237,18 @@ impl NetworkPolicy {
     /// Whether the policy names any address (IP or CIDR) entry, at either
     /// level. Such a policy can refuse a public address, so a dial must be
     /// pinned to the addresses it checked.
+    /// Whether this policy can judge an address differently from the
+    /// operator guard alone: some entry allows (a host or address grant may
+    /// open an internal address) or names an address (a remove may close a
+    /// public one). When false, the guard's verdict is the policy's.
+    pub fn judges_addresses(&self) -> bool {
+        self.levels().any(|(_, entries)| {
+            entries
+                .iter()
+                .any(|e| e.action == Action::Allow || e.pattern.is_address())
+        })
+    }
+
     pub fn has_address_entries(&self) -> bool {
         self.levels()
             .any(|(_, entries)| entries.iter().any(|e| e.pattern.is_address()))

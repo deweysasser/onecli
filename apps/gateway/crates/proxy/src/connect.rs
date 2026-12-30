@@ -715,6 +715,11 @@ enum Approved {
 /// still be one the session may use (still listed, not deleted, not set to
 /// never), and the rules must not refuse it.
 fn still_allowed(now: &ConnectResponse, held: &HeldRequest<'_>, approved: Approved) -> bool {
+    // The network policy may have closed the host since the call was held,
+    // or since the socket it rides opened.
+    if !now.network_site(held.policy_host).allowed {
+        return false;
+    }
     if !still_carried(
         now,
         held.path,
@@ -4977,6 +4982,42 @@ mod tests {
             error.to_string(),
             "db error: querying sessions: connection refused"
         );
+    }
+
+    /// A held or open call is not let go once the network policy closes
+    /// its host, whatever its approval.
+    #[test]
+    fn a_held_call_is_refused_once_the_network_closes() {
+        let ctx = context::ProxyContext {
+            workspace_id: Some("ws_1".to_string()),
+            organization_id: Some("org_1".to_string()),
+            session_id: Some("session_1".to_string()),
+            session_name: None,
+            session_token: "test-token".to_string(),
+            unclaimed_until_ms: None,
+            network: Default::default(),
+        };
+        let held = HeldRequest {
+            proxy_ctx: &ctx,
+            policy_host: "api.example.com",
+            method: "GET",
+            path: "/",
+            body: policy::ConditionBody::None,
+            has_injections: false,
+            is_llm_host: false,
+            winning_connection_id: None,
+            injected_secret_ids: &[],
+        };
+        let open = ConnectResponse::default();
+        let closed = ConnectResponse {
+            network: netaccess::NetworkPolicy {
+                org_mode: netaccess::Mode::None,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(still_allowed(&open, &held, Approved::Yes));
+        assert!(!still_allowed(&closed, &held, Approved::Yes));
     }
 
     /// With the database unreachable an approved request is not released:

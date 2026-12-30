@@ -34,6 +34,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::Duration;
 
+use netaccess::NetworkPolicy;
 use tokio::net::TcpStream;
 use tracing::{info, warn};
 
@@ -741,6 +742,24 @@ pub async fn resolve_checked(
     host: &str,
     port: u16,
 ) -> Result<Vec<SocketAddr>, ResolveError> {
+    resolve_judged(
+        host,
+        port,
+        |h, a| admits(policy, h, a),
+        |h, ip| policy.permits(h, ip),
+    )
+    .await
+}
+
+/// [`resolve_checked`] with the judge given: `admit` decides each resolved
+/// address, `permits` is the same verdict without the own-store rule (to
+/// say whether only that rule refused).
+async fn resolve_judged(
+    host: &str,
+    port: u16,
+    admit: impl Fn(&str, SocketAddr) -> bool,
+    permits: impl Fn(&str, IpAddr) -> bool,
+) -> Result<Vec<SocketAddr>, ResolveError> {
     let bare = normalize_host(host);
     let resolved: Vec<SocketAddr> = match bare.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
@@ -749,7 +768,7 @@ pub async fn resolve_checked(
     let permitted: Vec<SocketAddr> = resolved
         .iter()
         .copied()
-        .filter(|a| admits(policy, &bare, *a))
+        .filter(|a| admit(&bare, *a))
         .collect();
     if permitted.is_empty() && !resolved.is_empty() {
         warn!(host = %bare, "egress guard: refused non-public destination");
@@ -757,7 +776,7 @@ pub async fn resolve_checked(
         // operator who allows the address still cannot open it.
         let own_store = resolved
             .iter()
-            .any(|a| a.port() != 0 && is_own_store(*a) && policy.permits(&bare, a.ip()));
+            .any(|a| a.port() != 0 && is_own_store(*a) && permits(&bare, a.ip()));
         return Err(ResolveError::Refused(DestinationNotAllowed {
             host: bare,
             own_store,
@@ -857,6 +876,228 @@ pub async fn connect_tcp(host: &str, port: u16) -> anyhow::Result<TcpStream> {
         Some(e) => anyhow::Error::new(e),
         None => anyhow::anyhow!("no addresses resolved for {host}"),
     })
+}
+
+// ── A session's network access policy ──────────────────────────────────
+
+/// How the operator guard alone sees `ip` reached by `host`: `None` when it
+/// may be dialed (public, or opened by [`ALLOW_ENV`]), else why not. What
+/// is left restricted here needs a grant from the session's policy.
+fn restriction_for(env: &EgressPolicy, host: &str, ip: IpAddr) -> Option<Restricted> {
+    let ip = canonical(ip);
+    match classify(ip) {
+        Some(_) if env.permits(host, ip) => None,
+        r => r,
+    }
+}
+
+/// May a session under `network` dial `addr` for `host`? The policy's
+/// address verdict on top of the operator guard, and never one of the
+/// gateway's own data stores.
+fn admits_for(network: &NetworkPolicy, env: &EgressPolicy, host: &str, addr: SocketAddr) -> bool {
+    let r = restriction_for(env, host, addr.ip());
+    network.admits_addr(
+        host,
+        addr.ip(),
+        r.is_some(),
+        r == Some(Restricted::Metadata),
+    ) && !(addr.port() != 0 && is_own_store(addr))
+}
+
+/// [`resolve_checked`] for a session: the addresses `host` resolves to that
+/// its network policy and the operator guard together let it dial.
+pub async fn resolve_for(
+    network: &NetworkPolicy,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, ResolveError> {
+    resolve_for_with(network, policy(), host, port).await
+}
+
+async fn resolve_for_with(
+    network: &NetworkPolicy,
+    env: &EgressPolicy,
+    host: &str,
+    port: u16,
+) -> Result<Vec<SocketAddr>, ResolveError> {
+    resolve_judged(
+        host,
+        port,
+        |h, a| admits_for(network, env, h, a),
+        |h, ip| {
+            let r = restriction_for(env, h, ip);
+            network.admits_addr(h, ip, r.is_some(), r == Some(Restricted::Metadata))
+        },
+    )
+    .await
+}
+
+/// Whether a request to these addresses must go through a client pinned to
+/// them ([`pinned_client`]) rather than the shared one: some address is
+/// open only by the session's grant (the shared client's resolver would
+/// refuse it), or the policy names addresses (the shared client could
+/// resolve to one it removes).
+pub fn needs_pin(network: &NetworkPolicy, host: &str, addrs: &[SocketAddr]) -> bool {
+    needs_pin_with(network, policy(), host, addrs)
+}
+
+fn needs_pin_with(
+    network: &NetworkPolicy,
+    env: &EgressPolicy,
+    host: &str,
+    addrs: &[SocketAddr],
+) -> bool {
+    network.has_address_entries()
+        || addrs
+            .iter()
+            .any(|a| restriction_for(env, host, a.ip()).is_some())
+}
+
+/// [`connect_tcp`] for a session: dial only what its policy admits.
+pub async fn connect_tcp_for(
+    network: &NetworkPolicy,
+    host: &str,
+    port: u16,
+) -> anyhow::Result<TcpStream> {
+    if !network.judges_addresses() {
+        return connect_tcp(host, port).await;
+    }
+    let addrs = resolve_for(network, host, port).await?;
+    dial_first(host, addrs).await
+}
+
+async fn dial_first(host: &str, addrs: Vec<SocketAddr>) -> anyhow::Result<TcpStream> {
+    let mut last_err = None;
+    for addr in addrs {
+        match TcpStream::connect(addr).await {
+            Ok(stream) => return Ok(stream),
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(match last_err {
+        Some(e) => anyhow::Error::new(e),
+        None => anyhow::anyhow!("no addresses resolved for {host}"),
+    })
+}
+
+/// The upstream HTTP client: no redirects followed (3xx goes back to the
+/// agent as is), certificates checked unless `accept_invalid_certs`, and
+/// every name resolved through the guard ([`GuardedResolver`]).
+pub fn http_client(accept_invalid_certs: bool) -> reqwest::Client {
+    client_builder(accept_invalid_certs)
+        .build()
+        .expect("build HTTP client")
+}
+
+fn client_builder(accept_invalid_certs: bool) -> reqwest::ClientBuilder {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .dns_resolver(resolver())
+}
+
+type PinKey = (bool, String, Vec<SocketAddr>);
+
+/// The most pinned clients kept. Past it the cache starts over: a client is
+/// cheap to rebuild, and a session cannot grow memory without bound by
+/// asking for many hosts.
+const PINNED_MAX: usize = 256;
+
+fn pinned_clients() -> &'static std::sync::Mutex<std::collections::HashMap<PinKey, reqwest::Client>>
+{
+    static PINNED: OnceLock<std::sync::Mutex<std::collections::HashMap<PinKey, reqwest::Client>>> =
+        OnceLock::new();
+    PINNED.get_or_init(Default::default)
+}
+
+/// A client that dials `host` only at `addrs`, the addresses a session's
+/// policy admitted, so what was checked is what is connected. Kept per
+/// (verification, host, addresses): its pool then never holds a connection
+/// another session's addresses did not admit.
+pub fn pinned_client(
+    accept_invalid_certs: bool,
+    host: &str,
+    addrs: &[SocketAddr],
+) -> reqwest::Client {
+    let host = normalize_host(host);
+    let key: PinKey = (accept_invalid_certs, host.clone(), addrs.to_vec());
+    let mut cache = pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = cache.get(&key) {
+        return client.clone();
+    }
+    if cache.len() >= PINNED_MAX {
+        cache.clear();
+    }
+    let client = client_builder(accept_invalid_certs)
+        .resolve_to_addrs(&host, addrs)
+        .build()
+        .expect("build pinned HTTP client");
+    cache.insert(key, client.clone());
+    client
+}
+
+/// Whether upstream certificates for `host` go unchecked: the operator's
+/// global switch or `GATEWAY_SKIP_VERIFY_HOSTS`, read once.
+pub fn accepts_invalid_certs(host: &str) -> bool {
+    static SWITCHES: OnceLock<(bool, Vec<String>)> = OnceLock::new();
+    let (global, hosts) = SWITCHES.get_or_init(|| {
+        (
+            common::tls_switch::accept_invalid_certs_from_env(),
+            common::tls_switch::parse_skip_verify_hosts(),
+        )
+    });
+    *global || common::tls_switch::host_matches_skip_verify(common::util::strip_port(host), hosts)
+}
+
+/// The client a session's request to `authority` goes out with, after its
+/// network policy judged the destination. `shared` is the client the
+/// request would use otherwise; it is returned unchanged when the policy
+/// cannot judge an address differently from the operator guard, or the
+/// target is an IP literal (dialed directly, judged here). Otherwise the
+/// name is resolved and the request is pinned to what the policy admits.
+///
+/// A name that does not resolve goes on with `shared`, for the send to
+/// report. Behind an operator's environment proxy no pin is possible (the
+/// proxy resolves): the operator guard alone judges, as before.
+pub async fn client_for(
+    network: &NetworkPolicy,
+    authority: &str,
+    default_port: u16,
+    scheme: &str,
+    shared: reqwest::Client,
+) -> Result<reqwest::Client, GuardRefusal> {
+    let (host, port) = split_authority(authority, default_port);
+    // The host as `reqwest` will read it (WHATWG): `2130706433`, `0x7f.1`
+    // and `127.1` are the `127.0.0.1` they dial, so they are judged as it.
+    let whatwg = reqwest::Url::parse(&format!("{scheme}://{authority}/"))
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned));
+    let bare = normalize_host(whatwg.as_deref().unwrap_or(host));
+    let literal = bare.parse::<IpAddr>().ok();
+    if env_proxy_configured() || (literal.is_none() && !network.judges_addresses()) {
+        if let Some(ip) = literal {
+            if !policy().permits(&bare, ip) {
+                return Err(GuardRefusal::NotAllowed(DestinationNotAllowed {
+                    host: bare,
+                    own_store: false,
+                }));
+            }
+        }
+        return Ok(shared);
+    }
+    let addrs = match resolve_for(network, &bare, port).await {
+        Ok(addrs) => addrs,
+        Err(ResolveError::Refused(refused)) => return Err(GuardRefusal::NotAllowed(refused)),
+        Err(ResolveError::TimedOut(t)) => return Err(GuardRefusal::LookupTimedOut(t)),
+        Err(ResolveError::Lookup(_)) => return Ok(shared),
+    };
+    // An IP literal is dialed as written: it was just judged, and no
+    // resolver runs for it.
+    if literal.is_some() || !needs_pin(network, &bare, &addrs) {
+        return Ok(shared);
+    }
+    let skip = scheme == "https" && accepts_invalid_certs(&bare);
+    Ok(pinned_client(skip, &bare, &addrs))
 }
 
 #[cfg(test)]
@@ -1282,6 +1523,14 @@ mod tests {
             .await
             .unwrap()
             .is_empty());
+        // A session's grant does not open it either.
+        let granted = network(&["127.0.0.1"], &[]);
+        assert!(resolve_for_with(&granted, &allow_none, "127.0.0.1", 55_432)
+            .await
+            .is_err());
+        assert!(resolve_for_with(&granted, &allow_none, "127.0.0.1", 55_433)
+            .await
+            .is_ok());
         // The HTTP resolver's port-less lookup is judged before send.
         assert!(check_own_store("127.0.0.1:55432", 80).await.is_err());
         assert!(check_own_store("127.0.0.1:55433", 80).await.is_ok());
@@ -1322,5 +1571,156 @@ mod tests {
                 Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
             })
         }
+    }
+
+    // ── A session's network access policy ─────────────────────────────
+
+    /// A policy under org mode `all` with org-level `allow` and `remove`
+    /// entries.
+    fn network(allow: &[&str], remove: &[&str]) -> NetworkPolicy {
+        let entry = |p: &&str, action| netaccess::Entry {
+            pattern: netaccess::parse_pattern(p).unwrap(),
+            action,
+        };
+        NetworkPolicy {
+            org_entries: allow
+                .iter()
+                .map(|p| entry(p, netaccess::Action::Allow))
+                .chain(remove.iter().map(|p| entry(p, netaccess::Action::Remove)))
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn granted_ip_admits_tailnet_addr() {
+        let env = EgressPolicy::default();
+        let none = NetworkPolicy::default();
+        assert!(resolve_for_with(&none, &env, "100.101.102.103", 443)
+            .await
+            .is_err());
+        let granted = network(&["100.101.102.103"], &[]);
+        let addrs = resolve_for_with(&granted, &env, "100.101.102.103", 443)
+            .await
+            .unwrap();
+        assert_eq!(addrs, vec!["100.101.102.103:443".parse().unwrap()]);
+        let tailnet = network(&["fd7a:115c:a1e0::/48"], &[]);
+        assert!(resolve_for_with(&tailnet, &env, "fd7a:115c:a1e0::1", 443)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn granted_host_admits_resolved_private() {
+        let env = EgressPolicy::default();
+        let granted = network(&["localhost"], &[]);
+        let addrs = resolve_for_with(&granted, &env, "localhost", 80)
+            .await
+            .unwrap();
+        assert!(!addrs.is_empty());
+        assert!(addrs.iter().all(|a| a.ip().is_loopback()));
+        assert!(needs_pin_with(&granted, &env, "localhost", &addrs));
+    }
+
+    #[tokio::test]
+    async fn mode_all_still_refuses_private() {
+        let env = EgressPolicy::default();
+        let all = NetworkPolicy::default();
+        for host in ["127.0.0.1", "10.1.2.3", "100.64.0.1", "localhost"] {
+            assert!(
+                resolve_for_with(&all, &env, host, 80).await.is_err(),
+                "{host}"
+            );
+        }
+        // And the operator allowlist still opens what it opened.
+        let (operator, _) = EgressPolicy::parse("10.0.0.0/8");
+        assert!(resolve_for_with(&all, &operator, "10.1.2.3", 80)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn metadata_requires_exact_ip() {
+        let env = EgressPolicy::default();
+        let range = network(&["169.254.0.0/16"], &[]);
+        assert!(resolve_for_with(&range, &env, "169.254.169.254", 80)
+            .await
+            .is_err());
+        let exact = network(&["169.254.169.254"], &[]);
+        assert!(resolve_for_with(&exact, &env, "169.254.169.254", 80)
+            .await
+            .is_ok());
+    }
+
+    #[tokio::test]
+    async fn address_remove_drops_public_addr() {
+        let env = EgressPolicy::default();
+        let removed = network(&[], &["1.1.1.0/24"]);
+        assert!(resolve_for_with(&removed, &env, "1.1.1.1", 443)
+            .await
+            .is_err());
+        assert!(resolve_for_with(&removed, &env, "8.8.8.8", 443)
+            .await
+            .is_ok());
+        // Any address entry pins, so the shared client cannot re-resolve
+        // around the remove.
+        let addrs = ["8.8.8.8:443".parse().unwrap()];
+        assert!(needs_pin_with(&removed, &env, "x.example", &addrs));
+        assert!(!needs_pin_with(
+            &NetworkPolicy::default(),
+            &env,
+            "x.example",
+            &addrs
+        ));
+    }
+
+    #[test]
+    fn pinned_client_key_differs_by_addrs() {
+        let a: SocketAddr = "192.0.2.1:443".parse().unwrap();
+        let b: SocketAddr = "192.0.2.2:443".parse().unwrap();
+        let before = pinned_clients().lock().unwrap().len();
+        pinned_client(false, "pin-test.example", &[a]);
+        pinned_client(false, "PIN-test.example.", &[a]);
+        let one = pinned_clients().lock().unwrap().len();
+        pinned_client(false, "pin-test.example", &[b]);
+        pinned_client(true, "pin-test.example", &[a]);
+        let three = pinned_clients().lock().unwrap().len();
+        // Other tests may add their own; these three keys are distinct and
+        // the repeat (same host, differently spelled) is one.
+        assert!(
+            one > before && three >= one + 2,
+            "{before} {one} {three}"
+        );
+        let cache = pinned_clients().lock().unwrap();
+        assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![a])));
+        assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![b])));
+        assert!(cache.contains_key(&(true, "pin-test.example".into(), vec![a])));
+    }
+
+    #[tokio::test]
+    async fn ip_literal_internal_granted() {
+        let shared = http_client(false);
+        // 167772161 is 10.0.0.1, which the test operator policy (127/8)
+        // does not open: refused however it is spelled.
+        for authority in ["10.0.0.1:80", "167772161:80", "0xa000001"] {
+            assert!(
+                client_for(
+                    &NetworkPolicy::default(),
+                    authority,
+                    80,
+                    "http",
+                    shared.clone()
+                )
+                .await
+                .is_err(),
+                "{authority}"
+            );
+        }
+        let granted = network(&["10.0.0.1"], &[]);
+        assert!(
+            client_for(&granted, "167772161:80", 80, "http", shared.clone())
+                .await
+                .is_ok()
+        );
     }
 }
