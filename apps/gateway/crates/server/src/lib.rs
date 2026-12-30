@@ -1615,7 +1615,8 @@ async fn handle_connect(
                                 upstream,
                                 &proxy_ctx,
                                 &host,
-                                &state.policy_engine.pool,
+                                &state.policy_engine,
+                                &state.cache,
                             )
                             .await;
                         }

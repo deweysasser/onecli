@@ -1,4 +1,6 @@
-import { describe, expect } from "vitest";
+import { describe, expect, vi } from "vitest";
+
+import { flushVaultCache } from "../src/control.js";
 
 import { throughMitm } from "../src/mitm.js";
 import { throughProxy } from "../src/proxy.js";
@@ -211,4 +213,43 @@ describe("network access", () => {
       error: "destination_not_allowed",
     });
   });
+
+  scenario(
+    "an open-lane tunnel closes once a network policy is set",
+    async (cx) => {
+      const upstream = await cx.upstreamTls();
+      await cx.seed({ withApiKey: true });
+      const gw = await cx.startGateway();
+
+      const res = await connectTunnel(gw.origin, {
+        authority: upstream.authority,
+        user: "open",
+        token: cx.ids.sessionToken,
+      });
+      if (res.kind !== "open") {
+        throw new Error(`the CONNECT did not open: ${res.reply.body}`);
+      }
+      const { tunnel } = res;
+      await vi.waitFor(() => expect(upstream.openConnections()).toBe(1));
+      const closed = new Promise<void>((done) => {
+        tunnel.socket.once("close", () => done());
+      });
+
+      // As the API does: write the policy, then flush (an org write flushes
+      // every vault of the organization; this one is the session's).
+      await orgMode(cx, "none");
+      await flushVaultCache(gw.origin, cx.ids.apiKey);
+      await Promise.race([
+        closed,
+        new Promise((_, fail) =>
+          setTimeout(
+            () => fail(new Error("the tunnel was still open at the bound")),
+            10_000,
+          ),
+        ),
+      ]);
+      await vi.waitFor(() => expect(upstream.openConnections()).toBe(0));
+      tunnel.close();
+    },
+  );
 });

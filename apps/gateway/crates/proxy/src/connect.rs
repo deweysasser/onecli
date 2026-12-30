@@ -490,6 +490,62 @@ pub async fn open_call_no_longer_allowed(
     open_watch::no_longer_allowed(&open_watch::OPEN, vault_id, &key, check).await;
 }
 
+/// Completes when an open-lane tunnel's session is no longer under the
+/// default network policy. The open lane is refused under any other policy
+/// (`network_gate::open_lane_refusal`), and one opened before an
+/// administrator set a policy must not outlive it. Checked as an open
+/// WebSocket's call is ([`open_call_no_longer_allowed`]): when the tunnel
+/// opens, when its vault is flushed in this process (an org network write
+/// flushes every vault of the organization, a machine's its vault), after
+/// flushes may have been lost, and once a minute, read through the cache a
+/// new CONNECT reads. A tunnel without a whole identity has no session to
+/// check, so this never completes for one; a session that is over or
+/// paused is its own watch's to answer.
+pub async fn open_tunnel_policy_set(
+    engine: Arc<PolicyEngine>,
+    cache: Arc<dyn CacheStore>,
+    proxy_ctx: &context::ProxyContext,
+    hostname: &str,
+) {
+    let (Some(organization_id), Some(vault_id), Some(session_id)) = (
+        proxy_ctx.organization_id.as_deref(),
+        proxy_ctx.workspace_id.as_deref(),
+        proxy_ctx.session_id.as_deref(),
+    ) else {
+        return std::future::pending().await;
+    };
+    let key = format!("{organization_id}\0{session_id}\0{hostname}\0open-lane");
+    let check = || async {
+        let now = resolve_from_cache_naming(
+            CachedSession {
+                organization_id,
+                workspace_id: vault_id,
+                session_id,
+                token: &proxy_ctx.session_token,
+            },
+            hostname,
+            &engine,
+            &*cache,
+            &[],
+        )
+        .await;
+        match now {
+            Ok(now) if now.network.is_default() => Allowed::Yes,
+            Ok(_) => Allowed::No,
+            Err(
+                ConnectError::StoppedSession
+                | ConnectError::InvalidToken
+                | ConnectError::PausedSession,
+            ) => Allowed::Unknown,
+            Err(ConnectError::Internal(error)) => {
+                warn!(session_id = %session_id, error = %format_args!("{error:#}"), "an open tunnel's network policy could not be checked");
+                Allowed::Unknown
+            }
+        }
+    };
+    open_watch::no_longer_allowed(&open_watch::OPEN, vault_id, &key, check).await;
+}
+
 /// One check of an open WebSocket's upgrade: whether a new one would be let
 /// through now with the services it carries, read as a new one is.
 pub(crate) async fn open_call_check(

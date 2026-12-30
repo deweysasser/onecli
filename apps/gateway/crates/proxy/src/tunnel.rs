@@ -32,6 +32,7 @@
 //! per-request guards (the request scope, the call limit)
 //! govern credentialed requests; with none here they have nothing to govern.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::{Response, StatusCode};
@@ -43,6 +44,7 @@ use cache::CacheStore;
 use policy::PolicyDecision;
 use telemetry::core::RequestDecision;
 
+use super::connect::PolicyEngine;
 use super::egress;
 use super::hooks::{self, ForwardResponseBody};
 use super::relay;
@@ -284,8 +286,10 @@ pub async fn serve(
     mut upstream: TcpStream,
     proxy_ctx: &ProxyContext,
     host: &str,
-    pool: &sqlx::PgPool,
+    engine: &Arc<PolicyEngine>,
+    cache: &Arc<dyn CacheStore>,
 ) {
+    let pool = &engine.pool;
     let start = std::time::Instant::now();
     let mut client = TokioIo::new(upgraded);
     let meter = relay::Meter::default();
@@ -303,6 +307,15 @@ pub async fn serve(
             _ => std::future::pending().await,
         }
     };
+    // The lane exists only under the default network policy: one set while
+    // the tunnel is open closes it.
+    let (hostname, _) = egress::split_authority(host, 443);
+    let policy_set = crate::connect::open_tunnel_policy_set(
+        Arc::clone(engine),
+        Arc::clone(cache),
+        proxy_ctx,
+        hostname,
+    );
 
     tokio::select! {
         outcome = relay::relay(&mut client, &mut upstream, relay::IDLE_TIMEOUT, &meter) => {
@@ -337,6 +350,14 @@ pub async fn serve(
                 bytes_up = meter.to_server(),
                 bytes_down = meter.to_client(),
                 "tunnel closed: its session stopped"
+            );
+        }
+        () = policy_set => {
+            warn!(
+                host = %host,
+                bytes_up = meter.to_server(),
+                bytes_down = meter.to_client(),
+                "tunnel closed: a network access policy now applies to its session"
             );
         }
     }
