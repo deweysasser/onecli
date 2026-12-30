@@ -6,7 +6,7 @@
 //!
 //! Cache keys hold ids only, never a token: a key can reach a log line or a
 //! `SCAN` listing where a value never does. Each cached type's namespace
-//! carries a version (`connect:v15:`), raised when the type's shape changes, so
+//! carries a version (`connect:v16:`), raised when the type's shape changes, so
 //! a deploy reads the old entries as a clean miss instead of failing to parse
 //! each one.
 
@@ -117,7 +117,10 @@ static STOPPED_SESSIONS: std::sync::LazyLock<dashmap::DashMap<String, StoppedSes
 /// v15: an LLM key may be held unread (`deferred`), with no credential, until
 /// a request names it. A v14 reader would send a request that names it with
 /// no credential instead of reading it.
-const CONNECT_CACHE_VERSION: &str = "v15";
+/// v16: an entry carries the session's network policy and whether it holds
+/// a credential for the host. A v15 entry has neither, and would read as
+/// the default policy (all access): none is read here.
+const CONNECT_CACHE_VERSION: &str = "v16";
 
 /// The version in the app injection cache's namespace. Raise it when
 /// `CachedAppInjection` changes shape. v3 holds the rules sealed, v4 adds
@@ -4091,7 +4094,7 @@ fn db_err(e: anyhow::Error) -> ConnectError {
 
 /// Resolve with caching. Checks the generic `CacheStore` first, then
 /// queries the DB if needed. The cache key is [`connect_cache_key`]
-/// (`connect:v15:{org}:{workspace}:{session_id}:{hostname}`), so cache
+/// (`connect:v16:{org}:{workspace}:{session_id}:{hostname}`), so cache
 /// invalidation can target all entries for a workspace by prefix.
 pub async fn resolve(
     session_token: &str,
@@ -4806,14 +4809,14 @@ mod tests {
 
         store
             .set(
-                "connect:v15:acc_123:ws_1:session_1:api.anthropic.com",
+                "connect:v16:acc_123:ws_1:session_1:api.anthropic.com",
                 &response,
                 60,
             )
             .await;
 
         let cached: Option<ConnectResponse> = store
-            .get("connect:v15:acc_123:ws_1:session_1:api.anthropic.com")
+            .get("connect:v16:acc_123:ws_1:session_1:api.anthropic.com")
             .await;
         assert_eq!(cached, Some(response));
     }
@@ -5110,7 +5113,7 @@ mod tests {
     #[test]
     fn connect_cache_key_holds_ids_only() {
         let key = connect_cache_key("org_1", "ws_1", "session_1", "api.example.com");
-        assert_eq!(key, "connect:v15:org_1:ws_1:session_1:api.example.com");
+        assert_eq!(key, "connect:v16:org_1:ws_1:session_1:api.example.com");
         assert!(key.starts_with(&connect_cache_prefix("org_1", "ws_1")));
         assert!(injection_cache_prefix("org_1", "ws_1").starts_with("app_injection:v6:"));
     }
@@ -5283,7 +5286,7 @@ mod tests {
             store_connect(
                 &PolicyEngine::test_stub().crypto,
                 &store,
-                slot_of("connect:v15:org_1:ws_1:session_1:api.example.com"),
+                slot_of("connect:v16:org_1:ws_1:session_1:api.example.com"),
                 &bound,
                 &response,
             )
@@ -5301,7 +5304,7 @@ mod tests {
     async fn a_session_is_cached_by_its_id_never_by_the_token() {
         let store = new_store().await;
         let key = connect_cache_key("org_1", "ws_1", "session_1", "api.example.com");
-        assert_eq!(key, "connect:v15:org_1:ws_1:session_1:api.example.com");
+        assert_eq!(key, "connect:v16:org_1:ws_1:session_1:api.example.com");
         // The vault's flush prefix still covers it.
         assert!(key.starts_with(&connect_cache_prefix("org_1", "ws_1")));
 
@@ -5519,7 +5522,7 @@ mod tests {
     /// current key is a different key.
     #[test]
     fn the_namespaces_moved_past_the_plain_shape() {
-        assert!(connect_cache_prefix("o", "w").starts_with("connect:v15:"));
+        assert!(connect_cache_prefix("o", "w").starts_with("connect:v16:"));
         assert!(injection_cache_prefix("o", "w").starts_with("app_injection:v6:"));
     }
 
