@@ -124,27 +124,91 @@ describe("network access", () => {
     expect(res.status).toBe(101);
   });
 
-  scenario("the open tunnel lane honors the grant", async (cx) => {
+  scenario(
+    "org none refuses CONNECT on both lanes before dialing",
+    async (cx) => {
+      const upstream = await cx.upstreamTls();
+      await cx.seed();
+      await orgMode(cx, "none");
+      // The operator allowlist opens the stub: only the policy refuses here.
+      const gw = await cx.startGateway();
+
+      for (const user of ["x", "open"]) {
+        const res = await connectTunnel(gw.origin, {
+          authority: upstream.authority,
+          user,
+          token: cx.ids.sessionToken,
+        });
+        if (res.kind !== "refused") {
+          res.tunnel.close();
+          throw new Error(`CONNECT as ${user} opened under org none`);
+        }
+        expect(res.reply.status).toBe(403);
+        expect(res.reply.json()).toMatchObject({ error: "network_blocked" });
+      }
+      expect(upstream.acceptedConnections()).toBe(0);
+      await gw.terminate();
+
+      // An allow for the stub opens the MITM lane; the open lane stays
+      // refused under any policy but the default (the gateway sees nothing
+      // inside it, so a Host or SNI could name another site).
+      await orgEntry(cx, "127.0.0.1", "ip");
+      const gw2 = await cx.startGateway();
+      const viaMitm = await throughMitm(gw2.origin, {
+        authority: upstream.authority,
+        path: "/mitm",
+        token: cx.ids.sessionToken,
+        caPath: gw2.caPath,
+      });
+      expect(viaMitm.status).toBe(200);
+      const before = upstream.acceptedConnections();
+      const open = await connectTunnel(gw2.origin, {
+        authority: upstream.authority,
+        user: "open",
+        token: cx.ids.sessionToken,
+      });
+      if (open.kind !== "refused") {
+        open.tunnel.close();
+        throw new Error("the open lane opened under a network policy");
+      }
+      expect(open.reply.status).toBe(403);
+      expect(open.reply.json()).toMatchObject({ error: "network_blocked" });
+      expect(open.reply.body).toContain("open lane");
+      expect(upstream.acceptedConnections()).toBe(before);
+    },
+  );
+
+  scenario("the open lane is untouched with no policy", async (cx) => {
     const upstream = await cx.upstreamTls();
     await cx.seed();
-    const gw = await cx.startGateway(STRICT);
+    // An org row on the default (all, no entries) is no policy either.
+    await orgMode(cx, "all");
+    const gw = await cx.startGateway();
 
-    const refused = await connectTunnel(gw.origin, {
-      authority: upstream.authority,
-      user: "open",
-      token: cx.ids.sessionToken,
-    });
-    expect(refused.kind).toBe("refused");
-    await gw.terminate();
-
-    await orgEntry(cx, "127.0.0.1", "ip");
-    const gw2 = await cx.startGateway(STRICT);
-    const open = await connectTunnel(gw2.origin, {
+    const open = await connectTunnel(gw.origin, {
       authority: upstream.authority,
       user: "open",
       token: cx.ids.sessionToken,
     });
     expect(open.kind).toBe("open");
     if (open.kind === "open") open.tunnel.close();
+    await gw.terminate();
+
+    // Without the operator allowlist the destination guard refuses, as
+    // upstream does: not the network policy.
+    const strict = await cx.startGateway(STRICT);
+    const refused = await connectTunnel(strict.origin, {
+      authority: upstream.authority,
+      user: "open",
+      token: cx.ids.sessionToken,
+    });
+    if (refused.kind !== "refused") {
+      refused.tunnel.close();
+      throw new Error("the open lane opened to an internal address");
+    }
+    expect(refused.reply.status).toBe(403);
+    expect(refused.reply.json()).toMatchObject({
+      error: "destination_not_allowed",
+    });
   });
 });

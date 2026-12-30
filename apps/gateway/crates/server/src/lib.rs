@@ -1553,6 +1553,13 @@ async fn handle_connect(
     let session = match lane {
         inject::ProxyLane::Mitm => Session::Mitm,
         inject::ProxyLane::Open => {
+            // Nothing inside the tunnel is seen, so no network policy but
+            // the default can hold on it.
+            if let Some(refused) =
+                proxy::network_gate::open_lane_refusal(&proxy_ctx, &hostname, &proxy_ctx.network)
+            {
+                return Ok(refused);
+            }
             let opened = proxy::tunnel::open(
                 &proxy_ctx,
                 &host,

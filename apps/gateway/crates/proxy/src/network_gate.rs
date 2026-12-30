@@ -57,6 +57,40 @@ pub fn refusal_forward(
     Some(response::network_blocked(host, decision))
 }
 
+/// Why the open lane is refused, for logs and the request row.
+const OPEN_LANE_REASON: &str = "the open lane is not available under a network policy";
+
+/// `None` when the open (raw tunnel) lane may serve a session under
+/// `network`; otherwise the refusal, logged and recorded. The lane relays
+/// bytes the gateway never reads, so only the CONNECT host could be judged:
+/// a client could name an allowed host and speak to another on the same
+/// addresses. Any policy but the default refuses it.
+pub fn open_lane_refusal(
+    proxy_ctx: &ProxyContext,
+    host: &str,
+    network: &netaccess::NetworkPolicy,
+) -> Option<Response<axum::body::Body>> {
+    if network.is_default() {
+        return None;
+    }
+    warn!(host = %host, reason = OPEN_LANE_REASON, "BLOCKED by network access policy");
+    if let Some(mut meta) = hooks::request_meta(
+        proxy_ctx,
+        host,
+        "CONNECT",
+        "/",
+        StatusCode::FORBIDDEN.as_u16(),
+        0,
+    ) {
+        meta.decision = Some(RequestDecision::Blocked {
+            rule_name: format!("Network: {OPEN_LANE_REASON}"),
+        });
+        telemetry::on_request(meta.into_event());
+    }
+    let resp: Response<ForwardResponseBody> = response::network_open_lane_blocked(host);
+    Some(resp.map(axum::body::Body::new))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +124,23 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["error"], "network_blocked");
         assert_eq!(json["host"], "pypi.org");
+    }
+
+    #[tokio::test]
+    async fn open_lane_refused_under_any_policy_but_the_default() {
+        assert!(open_lane_refusal(&ctx(), "pypi.org:443", &NetworkPolicy::default()).is_none());
+        let policy = NetworkPolicy {
+            org_mode: Mode::None,
+            ..Default::default()
+        };
+        let resp = open_lane_refusal(&ctx(), "pypi.org:443", &policy).expect("refused");
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"], "network_blocked");
+        assert!(json["message"].as_str().unwrap().contains("open lane"));
     }
 
     #[test]

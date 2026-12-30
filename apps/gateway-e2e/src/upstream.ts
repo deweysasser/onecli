@@ -119,6 +119,8 @@ export interface StubUpstream {
   /** The connections to the stub open right now: an end the gateway
    * closed is no longer counted. */
   openConnections(): number;
+  /** Every connection the stub has accepted, closed ones included. */
+  acceptedConnections(): number;
   waitForRequests(
     count: number,
     timeoutMs?: number,
@@ -364,8 +366,10 @@ export const startStubUpstream = async (
         );
 
   let open = 0;
+  let accepted = 0;
   server.on("connection", (socket: Duplex) => {
     open += 1;
+    accepted += 1;
     socket.once("close", () => {
       open -= 1;
     });
@@ -486,6 +490,7 @@ export const startStubUpstream = async (
     },
     requests: () => received,
     openConnections: () => open,
+    acceptedConnections: () => accepted,
     waitForRequests: (count, timeoutMs) =>
       waitForCount(received, waiters, count, "request", timeoutMs),
     respondUpgrade: (response: StubUpgradeResponse) => {

@@ -1178,6 +1178,27 @@ pub fn network_blocked<S>(host: &str, decision: &netaccess::Decision) -> Respons
     })
 }
 
+/// 403 `network_blocked` on the open tunnel lane under a network policy: the
+/// gateway judges only the CONNECT host there and never sees the TLS inside
+/// it, so a policy could not hold. Only the default policy keeps the lane.
+pub fn network_open_lane_blocked<S>(host: &str) -> Response<ForwardBody<S>> {
+    let (hostname, _) = crate::egress::split_authority(host, 0);
+    decided(Decision::Blocked, {
+        with_no_retry(json_error(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": "network_blocked",
+                "message": format!(
+                    "OneCLI gateway refused to open a tunnel to {hostname}: the open lane \
+                     (proxy user `open`) is not available under a network access policy. \
+                     Use the inspected lane (any other proxy user)."
+                ),
+                "host": hostname,
+            }),
+        ))
+    })
+}
+
 /// 504 Gateway Timeout: the name lookup for the destination did not answer in
 /// time (see `crate::egress::LOOKUP_TIMEOUT`). Nothing was sent upstream.
 ///
