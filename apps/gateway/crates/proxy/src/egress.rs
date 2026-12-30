@@ -1792,21 +1792,27 @@ mod tests {
         ));
     }
 
+    /// Held by every test that counts entries of the one pinned cache:
+    /// the cap test fills it, which evicts another test's entries.
+    static PINNED_CACHE_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn pinned_client_key_differs_by_addrs() {
+        let _serial = PINNED_CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let a: SocketAddr = "192.0.2.1:443".parse().unwrap();
         let b: SocketAddr = "192.0.2.2:443".parse().unwrap();
-        let before = pinned_clients().lock().unwrap().len();
         pinned_client(false, "pin-test.example", &[a]);
         pinned_client(false, "PIN-test.example.", &[a]);
-        let one = pinned_clients().lock().unwrap().len();
         pinned_client(false, "pin-test.example", &[b]);
         pinned_client(true, "pin-test.example", &[a]);
-        let three = pinned_clients().lock().unwrap().len();
-        // Other tests may add their own; these three keys are distinct and
-        // the repeat (same host, differently spelled) is one.
-        assert!(one > before && three >= one + 2, "{before} {one} {three}");
-        let cache = pinned_clients().lock().unwrap();
+        // Three distinct keys; the repeat (same host, differently spelled)
+        // is one.
+        let cache = pinned_clients().lock().unwrap_or_else(|e| e.into_inner());
+        let ours = cache
+            .keys()
+            .filter(|(_, host, _)| host.eq_ignore_ascii_case("pin-test.example"))
+            .count();
+        assert_eq!(ours, 3);
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![a])));
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![b])));
         assert!(cache.contains_key(&(true, "pin-test.example".into(), vec![a])));
@@ -1814,6 +1820,7 @@ mod tests {
 
     #[test]
     fn pinned_client_key_ignores_address_order() {
+        let _serial = PINNED_CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let a: SocketAddr = "192.0.2.11:443".parse().unwrap();
         let b: SocketAddr = "192.0.2.12:443".parse().unwrap();
         pinned_client(false, "order-test.example", &[b, a, b]);
@@ -1831,6 +1838,7 @@ mod tests {
 
     #[test]
     fn pinned_cache_evicts_one_at_the_cap_and_keeps_the_recent() {
+        let _serial = PINNED_CACHE_TEST.lock().unwrap_or_else(|e| e.into_inner());
         let kept: SocketAddr = "192.0.2.99:443".parse().unwrap();
         pinned_client(false, "cap-kept.example", &[kept]);
         for i in 0..(PINNED_MAX + 50) {
