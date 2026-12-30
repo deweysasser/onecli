@@ -830,6 +830,11 @@ Slack's does, and Dropbox's with status 400.
   a private, loopback or link-local address that this gateway does not
   reach. Nothing was sent. Do not retry. Tell your person: only whoever runs
   the gateway can allow internal destinations.
+- \`network_blocked\` (403) means this agent's network access does not
+  include the error's \`host\`: the organization or this machine allows
+  only certain sites. Nothing was sent. Do not retry, and do not try
+  another route to the same site. Tell your person which host you needed
+  and why: an organization admin can allow the site.
 - \`upstream_unreachable\` (502) means the gateway could not reach the
   error's \`host\`, or the host closed the connection (the \`message\`
   says which). Check the hostname first: it may not exist. This is not a

@@ -2658,6 +2658,41 @@
         ],
         "type": "object"
       },
+      "MachineNetwork": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkEntry"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "description": "inherit: the organization's mode decides.",
+            "enum": [
+              "all",
+              "none",
+              "inherit"
+            ],
+            "type": "string"
+          },
+          "org": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OrgNetwork"
+              },
+              {
+                "description": "The organization's policy, which this machine builds on."
+              }
+            ]
+          }
+        },
+        "required": [
+          "mode",
+          "entries",
+          "org"
+        ],
+        "type": "object"
+      },
       "McpApp": {
         "properties": {
           "id": {
@@ -2939,6 +2974,81 @@
           "id",
           "email",
           "name"
+        ],
+        "type": "object"
+      },
+      "NetworkEntry": {
+        "properties": {
+          "action": {
+            "description": "allow: reachable even when the mode is none, and opens an internal address. remove: not reachable even when the mode is all.",
+            "enum": [
+              "allow",
+              "remove"
+            ],
+            "type": "string"
+          },
+          "createdAt": {
+            "description": "ISO 8601.",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "host",
+              "suffix",
+              "ip",
+              "cidr"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pattern": {
+            "description": "In its canonical form: lowercase, masked, no trailing dot.",
+            "example": "*.ubuntu.com",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "pattern",
+          "kind",
+          "action",
+          "note",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "NewNetworkEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "allow",
+              "remove"
+            ],
+            "type": "string"
+          },
+          "note": {
+            "maxLength": 200,
+            "type": "string"
+          },
+          "pattern": {
+            "description": "A host (archive.ubuntu.com), *.suffix (*.ubuntu.com), IP address (100.101.102.103) or CIDR range (100.64.0.0/10).",
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "pattern",
+          "action"
         ],
         "type": "object"
       },
@@ -3225,6 +3335,28 @@
         },
         "required": [
           "allowed"
+        ],
+        "type": "object"
+      },
+      "OrgNetwork": {
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/NetworkEntry"
+            },
+            "type": "array"
+          },
+          "mode": {
+            "enum": [
+              "all",
+              "none"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode",
+          "entries"
         ],
         "type": "object"
       },
@@ -4997,6 +5129,39 @@
           "fromVersion",
           "version",
           "restoredCreatedAt"
+        ],
+        "type": "object"
+      },
+      "SetMachineNetworkMode": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "all",
+              "none",
+              "inherit"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
+        ],
+        "type": "object"
+      },
+      "SetOrgNetworkMode": {
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "enum": [
+              "all",
+              "none"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "mode"
         ],
         "type": "object"
       },
@@ -10699,6 +10864,514 @@
         }
       }
     },
+    "/v2/machines/{id}/network": {
+      "get": {
+        "description": "Its own mode and entries, and the organization's, which it builds on: a machine entry decides first, then an organization entry, then the machine's mode, then the organization's.",
+        "parameters": [
+          {
+            "description": "The machine identity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The machine identity's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineNetwork"
+                }
+              }
+            },
+            "description": "The machine's network access."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such machine identity that you can reach."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read a machine identity's network access",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "member"
+        }
+      },
+      "put": {
+        "description": "all, none, or inherit (the organization's mode decides). For whoever manages the machine's vault.",
+        "parameters": [
+          {
+            "description": "The machine identity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The machine identity's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetMachineNetworkMode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineNetwork"
+                }
+              }
+            },
+            "description": "The machine's network access, as it is now."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "You can read this machine identity and may not change it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such machine identity that you can reach."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Set a machine identity's network mode",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "member"
+        }
+      }
+    },
+    "/v2/machines/{id}/network/entries": {
+      "post": {
+        "description": "Adds one site entry for this machine only. It decides before the organization's entries. For whoever manages the machine's vault.",
+        "parameters": [
+          {
+            "description": "Optional. 1 to 255 visible characters. A retry with the same key, path and body returns the first answer (with Idempotent-Replayed: true) for 24 hours. The same key with another path or body is 422 idempotency_conflict.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The machine identity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The machine identity's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNetworkEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkEntry"
+                }
+              }
+            },
+            "description": "The entry."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "You can read this machine identity and may not change it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such machine identity that you can reach."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "This level already lists the pattern. The first detail's issue is pattern_taken."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not a pattern the gateway accepts (for example * alone, *.com, or a range wider than /8). The first detail's issue is invalid_pattern."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Allow or remove a site for a machine identity",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "member"
+        }
+      }
+    },
+    "/v2/machines/{id}/network/entries/{entryId}": {
+      "delete": {
+        "description": "For whoever manages the machine's vault.",
+        "parameters": [
+          {
+            "description": "The machine identity's id.",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "description": "The machine identity's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "description": "The network entry's id.",
+            "in": "path",
+            "name": "entryId",
+            "required": true,
+            "schema": {
+              "description": "The network entry's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "You can read this machine identity and may not change it."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such machine identity that you can reach, or no such entry."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Delete a site entry of a machine identity",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "member"
+        }
+      }
+    },
     "/v2/mcp-authorizations/{id}": {
       "get": {
         "description": "What a chat app asks for, for the signed-in person to decide on. The app's identity document is read first: a request whose return address the app does not list is refused and never shown.",
@@ -12859,6 +13532,432 @@
           }
         ],
         "summary": "Let a chat app connect over MCP, or stop it",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "admin"
+        }
+      }
+    },
+    "/v2/org/network": {
+      "get": {
+        "description": "Its mode and its site entries, oldest first.",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgNetwork"
+                }
+              }
+            },
+            "description": "The organization's network access."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Read the organization's network access",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "admin"
+        }
+      },
+      "put": {
+        "description": "all: every public site is reachable except what an entry removes. none: only sites an entry allows, and hosts an agent session holds a credential for. Applies to running agent sessions within a minute.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgNetworkMode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgNetwork"
+                }
+              }
+            },
+            "description": "The organization's network access, as it is now."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Set the organization's network mode",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "admin"
+        }
+      }
+    },
+    "/v2/org/network/entries": {
+      "post": {
+        "description": "Adds one site entry at the organization's level.",
+        "parameters": [
+          {
+            "description": "Optional. 1 to 255 visible characters. A retry with the same key, path and body returns the first answer (with Idempotent-Replayed: true) for 24 hours. The same key with another path or body is 422 idempotency_conflict.",
+            "in": "header",
+            "name": "Idempotency-Key",
+            "required": false,
+            "schema": {
+              "maxLength": 255,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewNetworkEntry"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkEntry"
+                }
+              }
+            },
+            "description": "The entry."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "This level already lists the pattern. The first detail's issue is pattern_taken."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not a pattern the gateway accepts (for example * alone, *.com, or a range wider than /8). The first detail's issue is invalid_pattern."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Allow or remove a site for the organization",
+        "x-onecli-access": {
+          "credentials": [
+            "key",
+            "deviceKey",
+            "personSession"
+          ],
+          "keyPermission": "manage",
+          "role": "admin"
+        }
+      }
+    },
+    "/v2/org/network/entries/{entryId}": {
+      "delete": {
+        "description": "The site falls back to the organization's mode.",
+        "parameters": [
+          {
+            "description": "The network entry's id.",
+            "in": "path",
+            "name": "entryId",
+            "required": true,
+            "schema": {
+              "description": "The network entry's id.",
+              "maxLength": 64,
+              "minLength": 1,
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted."
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Bad request."
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not signed in."
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Not allowed."
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "No such network entry in the organization."
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Validation failed."
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "An auth key (oc_auth_...) or a device key (oc_device_...) was sent from an address with too many failed tries, or with too many tries at once (then Retry-After is 1 and the message says so). Retry-After is the seconds to wait. Only a build that counts failed tries answers this."
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "Unexpected error."
+          }
+        },
+        "security": [
+          {
+            "userBearer": []
+          }
+        ],
+        "summary": "Delete a site entry of the organization",
         "x-onecli-access": {
           "credentials": [
             "key",

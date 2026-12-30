@@ -4,6 +4,7 @@ import { mountBuildRoutes } from "./build-routes";
 import type { BuildV2Routes } from "./build-routes";
 import { registerKeyRoutes } from "./keys";
 import { registerMachineRoutes } from "./machines";
+import { registerNetworkRoutes } from "./network";
 import { registerDeviceRoutes } from "./devices";
 import { registerMeRoutes } from "./me";
 import { registerVaultRoutes } from "./vaults";
@@ -71,6 +72,7 @@ export const createV2App = (options?: V2AppOptions) => {
   registerSecuritySchemes(app);
   registerKeyRoutes(app);
   registerMachineRoutes(app);
+  registerNetworkRoutes(app);
   registerMeRoutes(app);
   registerDeviceRoutes(app);
   registerVaultRoutes(app);

@@ -152,6 +152,7 @@ const PARAMS_FOR: Record<string, Record<string, string>> = {
   "/v2/vaults/:id/machines": { id: WS },
   "/v2/machines/:id": { id: MACHINE },
   "/v2/machines/:id/auth-keys": { id: MACHINE },
+  "/v2/machines/:id/network": { id: MACHINE },
   "/v2/me/devices/:id": { id: CLI_DEVICE },
   "/v2/org/rules/:id": { id: RULE_ORG },
   // No such request: see NOT_REACHED.

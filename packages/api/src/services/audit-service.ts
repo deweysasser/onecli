@@ -73,6 +73,9 @@ export const AUDIT_RESOURCES = {
   ORGANIZATION: "organization",
   // Auth-identity relink decisions.
   AUTH: "auth",
+  // Network access: the organization's or a machine's mode, a site entry
+  // added or deleted. Patterns, modes and ids.
+  NETWORK: "network",
   // A `/v1` or `/v2` request that ended in 401, 403 or 404 on a resource id
   // the caller named (`middleware/error-handler.ts`, `failureAudit`).
   API_REQUEST: "api-request",
@@ -464,6 +467,9 @@ const ONE_VAULT_RESOURCES: ReadonlySet<string> = new Set([
   // vault, so they flush its organization.
   AUDIT_RESOURCES.IDENTITY,
   AUDIT_RESOURCES.AUTH_KEY,
+  // A machine's network policy reaches the sessions on its vault; the
+  // organization's own rows name no vault and flush the organization.
+  AUDIT_RESOURCES.NETWORK,
 ]);
 
 /**
