@@ -131,6 +131,14 @@ pub fn canonical_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Whether `v6` lies in a prefix whose addresses carry an IPv4: the
+/// mapped and compatible `::/96` forms, NAT64 `64:ff9b::/96` and 6to4
+/// `2002::/16`.
+fn in_embedding_range(v6: &Ipv6Addr) -> bool {
+    let s = v6.segments();
+    s[0] == 0x2002 || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] || s[..5] == [0, 0, 0, 0, 0]
+}
+
 /// `addr` with its last `128 - prefix` (or `32 - prefix`) bits cleared.
 fn mask(addr: IpAddr, prefix: u8) -> IpAddr {
     match addr {
@@ -205,7 +213,19 @@ pub fn parse_pattern(raw: &str) -> Result<Pattern, PatternError> {
         return Err(PatternError::BareWildcard);
     }
     if let Some((net, prefix)) = s.split_once('/') {
-        let net = parse_ip(net).ok_or(PatternError::Invalid)?;
+        // The range is read as written: an IPv6 range over an IPv4-embedding
+        // prefix (mapped, NAT64, 6to4) cannot be rewritten as one IPv4 range,
+        // so it is refused. Write the IPv4 range instead.
+        let net = net
+            .strip_prefix('[')
+            .and_then(|n| n.strip_suffix(']'))
+            .unwrap_or(net);
+        let net: IpAddr = net.parse().map_err(|_| PatternError::Invalid)?;
+        if let IpAddr::V6(v6) = net {
+            if embedded_v4(&v6).is_some() || in_embedding_range(&v6) {
+                return Err(PatternError::Invalid);
+            }
+        }
         let prefix: u8 = prefix.parse().map_err(|_| PatternError::Invalid)?;
         let max = if net.is_ipv4() { 32 } else { 128 };
         if prefix > max {
