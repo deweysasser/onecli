@@ -25,22 +25,39 @@ device, a managing key) gets the organization's policy.
 
 ### Who decides
 
-For a host, the first of these that has an answer decides:
+Levels are tried in turn, machine first, then organization. At each level
+the most specific name entry matching the host and the most specific
+address entry matching the address are taken together:
 
-1. The machine's most specific entry that matches.
-2. The organization's most specific entry that matches.
-3. The machine's mode, unless it is *Use org default*.
-4. The organization's mode.
+- if either is a **remove**, the connection is refused;
+- otherwise, if either is an **allow**, it is admitted (an internal address
+  still needs an allow that names it, see below);
+- if the level has no matching entry, the next level is tried.
 
-Within one level, the most specific entry wins: an exact host beats a
-`*.suffix`, and a longer suffix beats a shorter one. When an allow and a
-remove match equally, the remove wins.
+When no level has a matching entry, the machine's mode decides, unless it is
+*Use org default*; then the organization's mode.
+
+Within one kind (name or address), the most specific entry wins: an exact
+host beats a `*.suffix`, a longer suffix beats a shorter one, an IP beats a
+CIDR and a longer prefix beats a shorter one. When an allow and a remove
+match equally, the remove wins.
+
+So a machine entry beats any organization entry: with the organization
+removing `10.0.0.0/8`, a machine that allows `nas.corp.example` (which
+resolves to `10.1.2.3`) reaches it, and the other machines do not.
 
 **Services are always reachable.** A host the session holds a credential
 for (a secret or an app connection that applies to that host) passes the
 site check whatever the modes and entries say. To cut a service off, take
 it out of the session or the vault. A connection bound to one tenant's host
 (Salesforce, JFrog, Snowflake) counts only for that host.
+
+This means **whoever can write a secret in a vault can open that secret's
+host** (exact or `*.domain`) for the sessions that hold it, even under *No
+access*, without being an organization admin. The internal-address floor
+still applies: a secret's host that resolves to an internal address needs an
+allow entry like any other. An app connection on a zone such as
+`*.amazonaws.com` likewise opens every host in that zone.
 
 ### Internal addresses
 
@@ -53,8 +70,9 @@ all of the public internet. An internal address opens only through an
 - or by a host name that resolves to it: `nas.tail1234.ts.net`,
   `*.tail1234.ts.net`.
 
-Cloud metadata (`169.254.169.254` and its kin) opens only by an entry for
-its exact IP. The gateway's own database and cache never open.
+Cloud metadata (`169.254.169.254` and its kin, Alibaba's `100.100.100.200`
+and Oracle's `192.0.0.192`) opens only by an entry for its exact IP, so a
+tailnet range grant such as `100.64.0.0/10` does not open it. The gateway's own database and cache never open.
 
 The check runs on the address the gateway actually dials, after the name is
 resolved, so a name that resolves somewhere else does not get through. A
@@ -78,6 +96,9 @@ Refused:
 - `*` alone. Set the mode to *All access* instead.
 - A single-label public suffix such as `*.com`. Names that never resolve
   publicly are fine: `*.lan`, `*.internal`, `*.corp`, `*.home`.
+- A name whose last label is a number, such as `127.1`, `134744072` or
+  `0x7f.1`: resolvers read those as IPv4 addresses. Write the address
+  itself (`10.0.0.1.` is read as the IP `10.0.0.1`).
 - A range wider than `/8` (IPv4) or `/16` (IPv6), unless it lies inside a
   private range.
 
@@ -104,7 +125,7 @@ the tailnet gets an allow entry for `100.101.102.103`.
 
 - **Dashboard:** Settings → Network for the organization (admins only). A
   machine's page has a Network section: whoever can use the vault reads it,
-  and whoever manages the vault changes it.
+  and only organization admins change it.
 - **API:** `GET/PUT /v2/org/network`, `POST /v2/org/network/entries`,
   `DELETE /v2/org/network/entries/{entryId}`; and the same under
   `/v2/machines/{id}/network`.
@@ -120,6 +141,12 @@ is dialed. The message names the deciding rule, for example "the org network
 default is no access". An internal address that no entry opens gets the
 existing `403 destination_not_allowed`.
 
+Refusals show in Activity as blocked, with a rule name that starts
+`Network:`.
+
+Open WebSockets are checked again when the policy changes. A "check a host" dry run is planned, not
+built.
+
 ## Deployment notes
 
 - **The gateway only governs traffic that goes through it.** An agent that
@@ -132,10 +159,16 @@ existing `403 destination_not_allowed`.
   names (`*.ts.net`) resolve inside the gateway container only if its
   compose service sets `dns: [100.100.100.100, <fallback>]`. Otherwise grant
   by IP.
-- **Behind an operator proxy** (`HTTPS_PROXY` set on the gateway), allow
-  entries cannot open internal addresses: the proxy resolves names, so the
-  gateway cannot pin the address it checked. Site entries and modes still
-  apply.
+- **Behind an operator proxy** (`HTTPS_PROXY` set on the gateway), the
+  proxy resolves names, so the gateway never sees the address a host name
+  reaches. On the HTTP and inspected (MITM) lanes, allow entries cannot open
+  internal addresses, and address **remove** entries are not enforced for
+  requests by host name. Name entries and modes still apply.
+- **The open tunnel lane** (proxy user `open`, a raw byte relay) is refused
+  whenever the organization or the session's machine has a non-default
+  policy: on it the gateway sees only the CONNECT host, not what the agent
+  sends inside. Agents use the inspected lane. With no policy anywhere it
+  works as upstream.
 - **Database proxy sessions** (the gateway's Postgres front door) dial their
   configured database under `GATEWAY_ALLOW_PRIVATE_DESTINATIONS` only. The
   network policy does not apply to them.
