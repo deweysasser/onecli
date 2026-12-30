@@ -14,75 +14,95 @@ fn action_of(raw: &str) -> Result<Action> {
     }
 }
 
-/// Entries of one level. A row the grammar refuses fails the whole load:
-/// a policy read in part is never enforced.
-async fn entries(pool: &PgPool, org_id: &str, machine_id: Option<&str>) -> Result<Vec<Entry>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT pattern, action FROM network_site_entries
-          WHERE organization_id = $1
-            AND identity_id IS NOT DISTINCT FROM $2
-          ORDER BY created_at, id",
-    )
-    .bind(org_id)
-    .bind(machine_id)
-    .fetch_all(pool)
-    .await
-    .context("load network site entries")?;
-    rows.into_iter()
-        .map(|(pattern, action)| {
-            Ok(Entry {
-                pattern: netaccess::parse_pattern(&pattern)
-                    .with_context(|| format!("stored network pattern {pattern:?}"))?,
-                action: action_of(&action)?,
-            })
-        })
-        .collect()
+fn entry_of(pattern: &str, action: &str) -> Result<Entry> {
+    Ok(Entry {
+        pattern: netaccess::parse_pattern(pattern)
+            .with_context(|| format!("stored network pattern {pattern:?}"))?,
+        action: action_of(action)?,
+    })
 }
+
+/// One row of the policy query: a level's mode, or one of its entries.
+#[derive(sqlx::FromRow)]
+struct Row {
+    /// `org_mode`, `machine_mode`, `org_entry` or `machine_entry`.
+    kind: String,
+    /// The mode, or the entry's pattern.
+    value: String,
+    /// The entry's action; `None` for a mode.
+    action: Option<String>,
+}
+
+/// The policy's rows in one round trip: the org's mode, the machine's (only
+/// when it belongs to the org), and both levels' entries in the order they
+/// were written. A machine of another organization contributes nothing.
+const POLICY_QUERY: &str = "
+    SELECT kind, value, action FROM (
+        SELECT 'org_mode' AS kind, mode::text AS value, NULL::text AS action,
+               NULL::timestamp AS created_at, NULL::text AS id
+          FROM org_network_policies
+         WHERE organization_id = $1
+        UNION ALL
+        SELECT 'machine_mode', mode::text, NULL, NULL, NULL
+          FROM machine_network_policies
+         WHERE $2::text IS NOT NULL AND identity_id = $2 AND organization_id = $1
+        UNION ALL
+        SELECT CASE WHEN identity_id IS NULL THEN 'org_entry' ELSE 'machine_entry' END,
+               pattern, action::text, created_at, id
+          FROM network_site_entries
+         WHERE organization_id = $1
+           AND (identity_id IS NULL OR ($2::text IS NOT NULL AND identity_id = $2))
+    ) rows
+    ORDER BY kind, created_at, id";
 
 /// The network policy of a session in `org_id`, started by the machine
 /// `machine_id` if any. Missing rows are the defaults (org `all`, machine
-/// `inherit`).
+/// `inherit`). One query. A row the grammar refuses, or an unknown mode or
+/// action, fails the whole load: a policy read in part is never enforced.
 pub async fn load_network_policy(
     pool: &PgPool,
     org_id: &str,
     machine_id: Option<&str>,
 ) -> Result<NetworkPolicy> {
-    let org_mode: Option<String> =
-        sqlx::query_scalar("SELECT mode FROM org_network_policies WHERE organization_id = $1")
-            .bind(org_id)
-            .fetch_optional(pool)
-            .await
-            .context("load org network policy")?;
-    let org_mode = match org_mode.as_deref() {
-        None | Some("all") => Mode::All,
-        Some("none") => Mode::None,
-        Some(other) => anyhow::bail!("unknown org network mode {other:?}"),
-    };
-    let org_entries = entries(pool, org_id, None).await?;
-    let machine = match machine_id {
-        None => None,
-        Some(id) => {
-            let mode: Option<String> = sqlx::query_scalar(
-                "SELECT mode FROM machine_network_policies
-                  WHERE identity_id = $1 AND organization_id = $2",
-            )
-            .bind(id)
-            .bind(org_id)
-            .fetch_optional(pool)
-            .await
-            .context("load machine network policy")?;
-            let mode = match mode.as_deref() {
-                None | Some("inherit") => MachineMode::Inherit,
-                Some("all") => MachineMode::All,
-                Some("none") => MachineMode::None,
-                Some(other) => anyhow::bail!("unknown machine network mode {other:?}"),
-            };
-            Some(MachinePolicy {
-                mode,
-                entries: entries(pool, org_id, Some(id)).await?,
-            })
+    let rows: Vec<Row> = sqlx::query_as(POLICY_QUERY)
+        .bind(org_id)
+        .bind(machine_id)
+        .fetch_all(pool)
+        .await
+        .context("load network policy")?;
+    let mut org_mode = Mode::All;
+    let mut org_entries = Vec::new();
+    let mut machine = machine_id.map(|_| MachinePolicy::default());
+    for row in rows {
+        match (row.kind.as_str(), row.action.as_deref()) {
+            ("org_mode", _) => {
+                org_mode = match row.value.as_str() {
+                    "all" => Mode::All,
+                    "none" => Mode::None,
+                    other => anyhow::bail!("unknown org network mode {other:?}"),
+                }
+            }
+            ("machine_mode", _) => {
+                let mode = match row.value.as_str() {
+                    "inherit" => MachineMode::Inherit,
+                    "all" => MachineMode::All,
+                    "none" => MachineMode::None,
+                    other => anyhow::bail!("unknown machine network mode {other:?}"),
+                };
+                if let Some(m) = machine.as_mut() {
+                    m.mode = mode;
+                }
+            }
+            ("org_entry", Some(action)) => org_entries.push(entry_of(&row.value, action)?),
+            ("machine_entry", Some(action)) => {
+                let entry = entry_of(&row.value, action)?;
+                if let Some(m) = machine.as_mut() {
+                    m.entries.push(entry);
+                }
+            }
+            (kind, _) => anyhow::bail!("unexpected network policy row {kind:?}"),
         }
-    };
+    }
     Ok(NetworkPolicy {
         org_mode,
         org_entries,
@@ -240,7 +260,7 @@ mod pg_tests {
         assert!(!p.site("www.facebook.com", false).allowed);
         assert!(p.site("pypi.org", false).allowed);
 
-        // Another machine's entries never leak into this one.
+        // A session no machine started: the org's policy alone.
         let p = load_network_policy(&pool, &org, None).await.unwrap();
         assert!(!p.site("pypi.org", false).allowed);
         assert!(p.site("archive.ubuntu.com", false).allowed);
@@ -254,5 +274,62 @@ mod pg_tests {
         let (org, _) = world(&pool, "netpol-bad-").await;
         entry(&pool, &org, None, "*", "host", "allow").await;
         assert!(load_network_policy(&pool, &org, None).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn load_network_policy_ignores_other_orgs_and_machines() {
+        let Some(pool) = test_pool().await else {
+            return;
+        };
+        let (org_b, _) = world(&pool, "netpol-iso-b-").await;
+        entry(&pool, &org_b, None, "b.example", "host", "allow").await;
+        let (org_a, m1) = world(&pool, "netpol-iso-a-").await;
+        exec(
+            &pool,
+            "INSERT INTO org_network_policies (organization_id, mode, updated_at) VALUES ($1, 'none', now())",
+            &[&org_a],
+        )
+        .await;
+        let m2 = format!("{org_a}-m2");
+        exec(
+            &pool,
+            "INSERT INTO identities (id, organization_id, vault_id, name) VALUES ($1, $2, $3, $1)",
+            &[&m2, &org_a, "netpol-iso-a-v"],
+        )
+        .await;
+        exec(
+            &pool,
+            "INSERT INTO machine_network_policies (identity_id, organization_id, mode, updated_at)
+             VALUES ($1, $2, 'all', now())",
+            &[&m2, &org_a],
+        )
+        .await;
+        entry(&pool, &org_a, Some(&m2), "m2.example", "host", "allow").await;
+
+        let p = load_network_policy(&pool, &org_a, Some(&m1)).await.unwrap();
+        assert_eq!(p.org_mode, Mode::None);
+        assert!(p.org_entries.is_empty());
+        let m = p.machine.unwrap();
+        assert_eq!(m.mode, MachineMode::Inherit);
+        assert!(m.entries.is_empty());
+
+        // m2 named under another organization: none of its rows apply.
+        let p = load_network_policy(&pool, &org_b, Some(&m2)).await.unwrap();
+        assert_eq!(p.org_mode, Mode::All);
+        let names: Vec<_> = p
+            .org_entries
+            .iter()
+            .map(|e| e.pattern.canonical())
+            .collect();
+        assert_eq!(names, vec!["b.example".to_string()]);
+        let m = p.machine.unwrap();
+        assert_eq!(m.mode, MachineMode::Inherit);
+        assert!(m.entries.is_empty());
+
+        // And under its own, its own.
+        let p = load_network_policy(&pool, &org_a, Some(&m2)).await.unwrap();
+        let m = p.machine.unwrap();
+        assert_eq!(m.mode, MachineMode::All);
+        assert_eq!(m.entries.len(), 1);
     }
 }
