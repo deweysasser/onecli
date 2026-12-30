@@ -187,6 +187,9 @@ export const addNetworkEntryInTx = async (
     organizationId: input.organizationId,
     identityId: input.identityId,
   };
+  // One add per level at a time, so two concurrent adds cannot both count
+  // under the cap and both insert.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`network-entries:${input.organizationId}:${input.identityId ?? ""}`}, 0))`;
   if (await tx.networkSiteEntry.findFirst({ where: { ...where, pattern } })) {
     throw patternTaken(pattern);
   }
@@ -223,7 +226,11 @@ export const deleteNetworkEntryInTx = async (
     select: entrySelect,
   });
   if (!row) throw entryNotFound();
-  await tx.networkSiteEntry.delete({ where: { id } });
+  // A concurrent delete of the same entry may have won since the read.
+  const { count } = await tx.networkSiteEntry.deleteMany({
+    where: { id, organizationId, identityId },
+  });
+  if (count === 0) throw entryNotFound();
   return toView(row);
 };
 

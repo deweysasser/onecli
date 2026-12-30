@@ -8,7 +8,19 @@ import {
   vi,
 } from "vitest";
 
-import { proofDatabaseUrl } from "../../testing/pg-proof.js";
+import {
+  backendPid,
+  deferred,
+  proofDatabaseUrl,
+  waitForBlockedBy,
+} from "../../testing/pg-proof.js";
+
+// Every write's flush to the gateway, by scope: recorded, never sent.
+const flush = vi.hoisted(() => ({ calls: vi.fn() }));
+vi.mock("../gateway-invalidate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../gateway-invalidate")>()),
+  flushGatewayCache: flush.calls,
+}));
 import { useOwnPool } from "../../testing/pg-own-pool.js";
 
 /**
@@ -401,5 +413,220 @@ describe.skipIf(!PROOF_URL)("network routes (real PostgreSQL)", () => {
     expect(
       await db.networkSiteEntry.count({ where: { organizationId: OTHER_ORG } }),
     ).toBe(1);
+  });
+
+  it("the level caps at 500, concurrently too", async () => {
+    await db.networkSiteEntry.createMany({
+      data: Array.from({ length: 499 }, (_, i) => ({
+        organizationId: ORG,
+        identityId: null,
+        pattern: `seed-${String(i)}.example.com`,
+        kind: "host",
+        action: "allow",
+      })),
+    });
+    const { addNetworkEntryInTx } =
+      await import("../../services/network-policy-service.js");
+    // One add holds its transaction open after its insert (the 500th)...
+    const gate = deferred();
+    const added = deferred();
+    let holder = 0;
+    const first = db.$transaction(async (tx) => {
+      holder = await backendPid(tx);
+      await addNetworkEntryInTx(tx, {
+        organizationId: ORG,
+        identityId: null,
+        pattern: "one.example.com",
+        action: "allow",
+        note: null,
+        createdByUserId: null,
+      });
+      added.release();
+      await gate.promise;
+    });
+    await added.promise;
+    // ...and another, of another pattern, waits for it, then counts 500.
+    const second = call(as(OWNER), "POST", "/org/network/entries", {
+      pattern: "two.example.com",
+      action: "allow",
+    });
+    try {
+      await waitForBlockedBy(db, holder, { timeoutMs: 2_000 });
+    } finally {
+      gate.release();
+    }
+    await first;
+    const refused = await second;
+    expect(refused.status).toBe(422);
+    expect(
+      String((refused.json.error as { message?: string }).message),
+    ).toMatch(/At most 500/);
+    expect(
+      await db.networkSiteEntry.count({
+        where: { organizationId: ORG, identityId: null },
+      }),
+    ).toBe(500);
+  });
+
+  it("concurrent identical adds give one 201 and one 409", async () => {
+    const answers = await Promise.all(
+      ["pypi.org", "PyPI.org."].map((pattern) =>
+        call(as(OWNER), "POST", "/org/network/entries", {
+          pattern,
+          action: "allow",
+        }),
+      ),
+    );
+    expect(answers.map((a) => a.status).sort()).toEqual([201, 409]);
+    expect(
+      await db.networkSiteEntry.count({ where: { organizationId: ORG } }),
+    ).toBe(1);
+    expect(await auditRows()).toHaveLength(1);
+  });
+
+  it("concurrent deletes of one entry give one 204 and one 404", async () => {
+    const added = await call(as(OWNER), "POST", "/org/network/entries", {
+      pattern: "pypi.org",
+      action: "allow",
+    });
+    expect(added.status).toBe(201);
+    const path = `/org/network/entries/${String(added.json.id)}`;
+    const answers = await Promise.all([
+      call(as(OWNER), "DELETE", path),
+      call(as(OWNER), "DELETE", path),
+    ]);
+    expect(answers.map((a) => a.status).sort()).toEqual([204, 404]);
+    expect((await auditRows()).map((r) => r.action)).toEqual([
+      "create",
+      "delete",
+    ]);
+  });
+
+  it("a vault manager cannot change mode or delete an entry", async () => {
+    const added = await call(
+      as(OWNER),
+      "POST",
+      `/machines/${MACHINE}/network/entries`,
+      { pattern: "*.facebook.com", action: "remove" },
+    );
+    expect(added.status).toBe(201);
+    const before = (await auditRows()).length;
+
+    const mode = await call(
+      as(MANAGER),
+      "PUT",
+      `/machines/${MACHINE}/network`,
+      {
+        mode: "all",
+      },
+    );
+    expect(mode.status).toBe(403);
+    const gone = await call(
+      as(MANAGER),
+      "DELETE",
+      `/machines/${MACHINE}/network/entries/${String(added.json.id)}`,
+    );
+    expect(gone.status).toBe(403);
+
+    expect(
+      await db.networkSiteEntry.count({ where: { id: String(added.json.id) } }),
+    ).toBe(1);
+    expect(
+      await db.machineNetworkPolicy.count({ where: { identityId: MACHINE } }),
+    ).toBe(0);
+    expect(await auditRows()).toHaveLength(before);
+  });
+
+  it("a member cannot add or delete org entries", async () => {
+    const added = await call(as(OWNER), "POST", "/org/network/entries", {
+      pattern: "pypi.org",
+      action: "allow",
+    });
+    expect(added.status).toBe(201);
+    const post = await call(as(MEMBER), "POST", "/org/network/entries", {
+      pattern: "example.com",
+      action: "allow",
+    });
+    expect(post.status).toBe(403);
+    const del = await call(
+      as(MEMBER),
+      "DELETE",
+      `/org/network/entries/${String(added.json.id)}`,
+    );
+    expect(del.status).toBe(403);
+    expect(
+      await db.networkSiteEntry.count({ where: { organizationId: ORG } }),
+    ).toBe(1);
+    expect(await auditRows()).toHaveLength(1);
+  });
+
+  it("every network write flushes its scope", async () => {
+    const flushed = async (fn: () => Promise<Answer>) => {
+      flush.calls.mockClear();
+      const answer = await fn();
+      return { answer, scopes: flush.calls.mock.calls.map((c) => c[0]) };
+    };
+    const org = [{ organizationId: ORG }];
+    const vault = [{ workspaceId: VAULT }];
+
+    let r = await flushed(() =>
+      call(as(OWNER), "PUT", "/org/network", { mode: "none" }),
+    );
+    expect(r.scopes).toEqual(org);
+    r = await flushed(() =>
+      call(as(OWNER), "POST", "/org/network/entries", {
+        pattern: "pypi.org",
+        action: "allow",
+      }),
+    );
+    expect(r.scopes).toEqual(org);
+    r = await flushed(() =>
+      call(
+        as(OWNER),
+        "DELETE",
+        `/org/network/entries/${String(r.answer.json.id)}`,
+      ),
+    );
+    expect(r.scopes).toEqual(org);
+
+    r = await flushed(() =>
+      call(as(OWNER), "PUT", `/machines/${MACHINE}/network`, { mode: "none" }),
+    );
+    expect(r.scopes).toEqual(vault);
+    r = await flushed(() =>
+      call(as(OWNER), "POST", `/machines/${MACHINE}/network/entries`, {
+        pattern: "pypi.org",
+        action: "allow",
+      }),
+    );
+    expect(r.scopes).toEqual(vault);
+    const machineEntry = String(r.answer.json.id);
+    r = await flushed(() =>
+      call(
+        as(OWNER),
+        "DELETE",
+        `/machines/${MACHINE}/network/entries/${machineEntry}`,
+      ),
+    );
+    expect(r.scopes).toEqual(vault);
+
+    // Refused writes change nothing and flush nothing.
+    for (const refused of [
+      () => call(as(MEMBER), "PUT", "/org/network", { mode: "all" }),
+      () =>
+        call(as(MANAGER), "PUT", `/machines/${MACHINE}/network`, {
+          mode: "all",
+        }),
+      () =>
+        call(as(OWNER), "POST", "/org/network/entries", {
+          pattern: "*",
+          action: "allow",
+        }),
+      () => call(as(OWNER), "DELETE", `/org/network/entries/${machineEntry}`),
+    ]) {
+      r = await flushed(refused);
+      expect(r.answer.status).toBeGreaterThanOrEqual(400);
+      expect(r.scopes).toEqual([]);
+    }
   });
 });
