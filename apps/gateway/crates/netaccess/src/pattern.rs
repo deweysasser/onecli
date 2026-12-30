@@ -93,8 +93,8 @@ const RESTRICTED_V6: &[(u128, u8)] = &[
 ];
 
 /// If `v6` carries an IPv4 address (mapped, compatible, NAT64, 6to4), that
-/// IPv4: the address the traffic effectively reaches. The same rule as the
-/// destination guard (`proxy::egress`), which calls this one.
+/// IPv4: the address the traffic effectively reaches. Used by the
+/// destination guard (`proxy::egress`) too, so both judge the same address.
 pub fn embedded_v4(v6: &Ipv6Addr) -> Option<Ipv4Addr> {
     let s = v6.segments();
     let tail = Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8);
@@ -195,6 +195,17 @@ fn valid_host_name(h: &str) -> bool {
         })
 }
 
+/// Whether the last label reads as a number (`1`, `0x7f`): resolvers and
+/// URL parsers take such a name as an IPv4 in a short or numeric spelling
+/// (`127.1`, `134744072`, `0x7f.1`), so it can never be a host name.
+fn numeric_last_label(h: &str) -> bool {
+    let last = h.rsplit('.').next().unwrap_or(h);
+    let hex = last
+        .strip_prefix("0x")
+        .map(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
+    !last.is_empty() && (last.bytes().all(|b| b.is_ascii_digit()) || hex == Some(true))
+}
+
 fn parse_ip(s: &str) -> Option<IpAddr> {
     let s = s
         .strip_prefix('[')
@@ -248,12 +259,13 @@ pub fn parse_pattern(raw: &str) -> Result<Pattern, PatternError> {
         }
         return Ok(Pattern::Cidr { net, prefix });
     }
-    if let Some(ip) = parse_ip(s) {
+    // After trailing-dot normalization, so `10.0.0.1.` is the IP it names.
+    let h = normalize_host(s);
+    if let Some(ip) = parse_ip(&h) {
         return Ok(Pattern::Ip { ip });
     }
-    let h = normalize_host(s);
     if let Some(rest) = h.strip_prefix("*.") {
-        if rest.contains('*') || !valid_host_name(rest) {
+        if rest.contains('*') || !valid_host_name(rest) || numeric_last_label(rest) {
             return Err(if rest.contains('*') {
                 PatternError::BadWildcard
             } else {
@@ -273,7 +285,7 @@ pub fn parse_pattern(raw: &str) -> Result<Pattern, PatternError> {
     if h.contains('*') {
         return Err(PatternError::BadWildcard);
     }
-    if !valid_host_name(&h) {
+    if !valid_host_name(&h) || numeric_last_label(&h) {
         return Err(PatternError::Invalid);
     }
     Ok(Pattern::Host { host: h })

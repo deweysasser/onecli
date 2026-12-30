@@ -209,6 +209,14 @@ const validHostName = (h: string): boolean =>
         /^[A-Za-z0-9_-]+$/.test(label),
     );
 
+/**
+ * Whether the last label reads as a number (`1`, `0x7f`): resolvers and URL
+ * parsers take such a name as an IPv4 in a short or numeric spelling
+ * (`127.1`, `134744072`, `0x7f.1`), so it can never be a host name.
+ */
+const numericLastLabel = (h: string): boolean =>
+  /^(?:\d+|0x[0-9a-f]*)$/.test(h.slice(h.lastIndexOf(".") + 1));
+
 const normalizeHost = (raw: string): string =>
   stripBrackets(raw.trim()).replace(/\.+$/, "").toLowerCase();
 
@@ -251,20 +259,23 @@ export const parseNetworkPattern = (raw: string): NetworkPattern => {
     return { pattern: `${format(masked)}/${prefix}`, kind: "cidr" };
   }
 
-  const ip = parseAddr(stripBrackets(s));
+  // After trailing-dot normalization, so `10.0.0.1.` is the IP it names.
+  const h = normalizeHost(s);
+  const ip = parseAddr(stripBrackets(h));
   if (ip) return { pattern: format(canonical(ip)), kind: "ip" };
 
-  const h = normalizeHost(s);
   if (h.startsWith("*.")) {
     const rest = h.slice(2);
     if (rest.includes("*")) throw refuse(MESSAGES.badWildcard);
-    if (!validHostName(rest)) throw refuse(MESSAGES.invalid);
+    if (!validHostName(rest) || numericLastLabel(rest)) {
+      throw refuse(MESSAGES.invalid);
+    }
     if (!rest.includes(".") && !PRIVATE_TLDS.has(rest)) {
       throw refuse(MESSAGES.tooWide);
     }
     return { pattern: `*.${rest}`, kind: "suffix" };
   }
   if (h.includes("*")) throw refuse(MESSAGES.badWildcard);
-  if (!validHostName(h)) throw refuse(MESSAGES.invalid);
+  if (!validHostName(h) || numericLastLabel(h)) throw refuse(MESSAGES.invalid);
   return { pattern: h, kind: "host" };
 };
