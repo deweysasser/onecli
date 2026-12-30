@@ -1891,6 +1891,69 @@ mod tests {
         );
     }
 
+    /// A local listener that counts the connections it accepts.
+    async fn counting_listener() -> (SocketAddr, Arc<std::sync::atomic::AtomicUsize>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = Arc::clone(&seen);
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(sock);
+            }
+        });
+        (addr, seen)
+    }
+
+    /// A name that does not resolve now is never handed to the shared
+    /// client, whose own lookup could find it (here, an override pointing
+    /// at a local listener) and dial it unjudged.
+    #[tokio::test]
+    async fn client_for_lookup_failure_never_returns_the_shared_client() {
+        let (addr, seen) = counting_listener().await;
+        let host = "never-resolves.invalid";
+        let shared = client_builder(false).resolve(host, addr).build().unwrap();
+        // An allow entry, so the policy judges addresses.
+        let policy = network(&["example.com"], &[]);
+        let authority = format!("{host}:{}", addr.port());
+        let client = client_for(&policy, &authority, 80, "http", shared.clone())
+            .await
+            .expect("a client for the send to fail with");
+        assert!(client
+            .get(format!("http://{authority}/"))
+            .send()
+            .await
+            .is_err());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // The shared client would have reached it.
+        let _ = shared.get(format!("http://{authority}/")).send().await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// An address remove closes even what the operator permits (the test
+    /// operator policy opens 127/8): nothing is dialed.
+    #[tokio::test]
+    async fn connect_tcp_for_refuses_a_removed_address() {
+        let (addr, seen) = counting_listener().await;
+        assert!(policy().permits("127.0.0.1", addr.ip()));
+        let removed = network(&[], &["127.0.0.1"]);
+        let err = connect_tcp_for(&removed, "127.0.0.1", addr.port())
+            .await
+            .unwrap_err();
+        assert!(find_guard_refusal_anyhow(&err).is_some(), "{err:#}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 0);
+        // Without the remove the same dial goes through.
+        connect_tcp_for(&NetworkPolicy::default(), "127.0.0.1", addr.port())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(seen.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// A pinned client dials only its addresses: under its name with or
     /// without the trailing dot, and refuses every other name.
     #[tokio::test]

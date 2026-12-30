@@ -163,3 +163,31 @@ async fn network_pg_machine_policy_applies_to_its_sessions() {
     assert!(!decide(&pool, &person_token, "pypi.org").await.allowed);
     reset(&pool, prefix).await;
 }
+
+#[tokio::test]
+async fn network_pg_unreadable_policy_fails_resolution() {
+    let prefix = "gwnet-unreadable-";
+    let Some((pool, o, v)) = world(prefix).await else {
+        return;
+    };
+    org_mode(&pool, &o, "none").await;
+    // A stored pattern the grammar refuses (written around the API).
+    sqlx::query(
+        "INSERT INTO network_site_entries (id, organization_id, identity_id, pattern, kind, action)
+         VALUES (gen_random_uuid()::text, $1, NULL, '*', 'host', 'allow')",
+    )
+    .bind(&o)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let token = session_row(&pool, &format!("{prefix}s"), &v, &o).await;
+    let engine = engine_with_pepper(&pool, std::time::Duration::from_secs(1));
+    let session = engine.find_session(&token).await.expect("the session");
+    let resolved = engine.resolve_naming(&session, "pypi.org", &[]).await;
+    assert!(
+        resolved.is_err(),
+        "a policy read in part resolved: {:?}",
+        resolved.map(|r| r.network_site("pypi.org"))
+    );
+    reset(&pool, prefix).await;
+}

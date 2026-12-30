@@ -36,9 +36,18 @@ pub fn refusal_forward(
     path: &str,
     decision: &netaccess::Decision,
 ) -> Option<Response<ForwardResponseBody>> {
-    if decision.allowed {
-        return None;
-    }
+    (!decision.allowed).then(|| refused_forward(proxy_ctx, host, method, path, decision))
+}
+
+/// The refusal for `decision`, logged and recorded, for a caller that
+/// already knows the host is refused.
+pub fn refused_forward(
+    proxy_ctx: &ProxyContext,
+    host: &str,
+    method: &str,
+    path: &str,
+    decision: &netaccess::Decision,
+) -> Response<ForwardResponseBody> {
     let reason = decision.reason();
     warn!(host = %host, reason = %reason, "BLOCKED by network access policy");
     if let Some(mut meta) = hooks::request_meta(
@@ -54,7 +63,7 @@ pub fn refusal_forward(
         });
         telemetry::on_request(meta.into_event());
     }
-    Some(response::network_blocked(host, decision))
+    response::network_blocked(host, decision)
 }
 
 /// Why the open lane is refused, for logs and the request row.
@@ -183,5 +192,12 @@ mod tests {
             &row(None),
             "acme.my.salesforce.com"
         ));
+        // A provider that binds no host serves every host it matched.
+        let unbound = db::AppConnectionRow {
+            provider: "github".into(),
+            ..row(None)
+        };
+        assert!(apps::credential_host_field("github", "api.github.com").is_none());
+        assert!(connection_serves_host(&unbound, "api.github.com"));
     }
 }
