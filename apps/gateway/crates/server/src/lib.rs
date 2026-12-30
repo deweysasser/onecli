@@ -1541,6 +1541,8 @@ async fn handle_connect(
         }
     };
 
+    // The network gate's answer, read before the response is taken apart.
+    let network_decision = resp.network_site(&hostname);
     // On the MITM lane every session is terminated, even one with no
     // injection rules, so the gateway can intercept auth errors (401/403/
     // 400) and provide actionable guidance (no_service,
@@ -1578,6 +1580,13 @@ async fn handle_connect(
         session_token,
         unclaimed_until_ms,
     });
+
+    // The network access gate, on either lane, before anything is dialed.
+    if let Some(refused) =
+        proxy::network_gate::refusal(&proxy_ctx, &hostname, "CONNECT", "/", &network_decision)
+    {
+        return Ok(refused);
+    }
 
     // The open lane decides everything before the 200: a refusal has to be
     // a readable answer, and a dial failure a 502, not a tunnel that opens
@@ -1896,6 +1905,16 @@ async fn serve_proxied_request(
         session_token,
         unclaimed_until_ms: resolved.unclaimed_until_ms,
     };
+    // The network access gate, before anything is dialed.
+    if let Some(refused) = proxy::network_gate::refusal(
+        &proxy_ctx,
+        &target.host,
+        req.method().as_str(),
+        req.uri().path(),
+        &resolved.network_site(&target.host),
+    ) {
+        return Ok(refused);
+    }
     serve_resolved(
         req,
         target,

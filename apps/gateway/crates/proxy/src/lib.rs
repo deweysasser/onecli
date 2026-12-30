@@ -38,6 +38,9 @@ pub mod llm_chain;
 pub mod log_redact;
 pub mod method_override;
 pub mod mitm;
+pub mod network_gate;
+#[cfg(test)]
+mod network_pg_test;
 #[cfg(test)]
 mod open_call_check_pg_test;
 pub mod refresh;

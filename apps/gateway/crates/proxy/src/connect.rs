@@ -1094,6 +1094,22 @@ pub struct ConnectResponse {
     /// to, instead of a generic "no credentials" nudge. Empty elsewhere.
     #[serde(default)]
     pub alias_connections: Vec<db::AppConnectionRow>,
+    /// The session's network access policy: its organization's, and its
+    /// machine's when a machine started it. Loaded with the rest of this
+    /// response, so the gate never reads the DB.
+    #[serde(default)]
+    pub network: netaccess::NetworkPolicy,
+    /// The session holds a credential for this host (a secret or an app
+    /// connection, read or not): the network gate always lets it through.
+    #[serde(default)]
+    pub serves_host: bool,
+}
+
+impl ConnectResponse {
+    /// The network gate's answer for this host.
+    pub fn network_site(&self, hostname: &str) -> netaccess::Decision {
+        self.network.site(hostname, self.serves_host)
+    }
 }
 
 /// Result of per-request app connection resolution.
@@ -2618,6 +2634,15 @@ impl PolicyEngineExt for PolicyEngine {
         )
         .await
         .map_err(db_err)?;
+        // The network policy, read with the rest: a load failure refuses
+        // the CONNECT, as above. Never enforced half read.
+        let machine_id = match &session.starter {
+            db::Starter::Machine { identity_id, .. } => Some(identity_id.as_str()),
+            _ => None,
+        };
+        let network = db::load_network_policy(&self.pool, &session.organization_id, machine_id)
+            .await
+            .map_err(db_err)?;
         let inject_selection = session_selection(self, session, &policy_rules_v2).await?;
 
         let SecretInjections {
@@ -2674,6 +2699,7 @@ impl PolicyEngineExt for PolicyEngine {
         // so the per-request pre-check is DB-free. "All available" with the
         // default app access hook.
         let reachable_apps = reachable_apps(self, session).await;
+        let serves_host = has_credentials || credential_unavailable.is_some() || llm_key_unread;
 
         Ok(ConnectResponse {
             intercept: has_credentials
@@ -2696,6 +2722,8 @@ impl PolicyEngineExt for PolicyEngine {
             policy_rules_v2,
             reachable_apps,
             alias_connections,
+            network,
+            serves_host,
         })
     }
     /// The secrets the session's rules select that inject on this host, as
@@ -4743,6 +4771,8 @@ mod tests {
             reachable_apps: db::ReachableApps::default(),
             alias_connections: Vec::new(),
             source_values: Vec::new(),
+            network: netaccess::NetworkPolicy::default(),
+            serves_host: false,
         };
 
         store
@@ -4796,6 +4826,8 @@ mod tests {
             reachable_apps: db::ReachableApps::default(),
             alias_connections: Vec::new(),
             source_values: Vec::new(),
+            network: netaccess::NetworkPolicy::default(),
+            serves_host: false,
         };
 
         // Pre-populate the cache under the key resolve() writes.
@@ -5495,6 +5527,8 @@ mod tests {
             reachable_apps: db::ReachableApps::default(),
             alias_connections: Vec::new(),
             source_values: Vec::new(),
+            network: netaccess::NetworkPolicy::default(),
+            serves_host: false,
         };
 
         store

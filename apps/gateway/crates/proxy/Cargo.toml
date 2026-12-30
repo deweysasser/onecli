@@ -26,6 +26,7 @@ common = { path = "../common" }
 context = { path = "../context" }
 crypto = { path = "../crypto" }
 db = { path = "../db" }
+netaccess = { path = "../netaccess" }
 inject = { path = "../inject" }
 policy = { path = "../policy" }
 policy-engine = { path = "../policy-engine" }

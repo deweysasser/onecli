@@ -1157,6 +1157,27 @@ pub fn destination_not_allowed<S>(
     })
 }
 
+/// 403 Forbidden: the network access policy (org or machine) does not let
+/// this agent session reach `host`. Nothing was dialed.
+pub fn network_blocked<S>(host: &str, decision: &netaccess::Decision) -> Response<ForwardBody<S>> {
+    let (hostname, _) = crate::egress::split_authority(host, 0);
+    decided(Decision::Blocked, {
+        with_no_retry(json_error(
+            StatusCode::FORBIDDEN,
+            serde_json::json!({
+                "error": "network_blocked",
+                "message": format!(
+                    "OneCLI gateway refused to connect to {hostname}: this agent's network \
+                     access does not include it ({}). Ask an organization administrator to \
+                     allow the site.",
+                    decision.reason()
+                ),
+                "host": hostname,
+            }),
+        ))
+    })
+}
+
 /// 504 Gateway Timeout: the name lookup for the destination did not answer in
 /// time (see `crate::egress::LOOKUP_TIMEOUT`). Nothing was sent upstream.
 ///
