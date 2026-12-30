@@ -2160,6 +2160,7 @@ async fn serve_resolved<B: proxy::forward::RequestBody>(
         host_mismatch.or_else(|| proxy::connect::alias_host_choices(&resolved.alias_connections));
 
     let rules = proxy::mitm::ResolvedRules {
+        network: proxy_ctx.network.clone(),
         injection_rules: resolved.injection_rules,
         llm_fallbacks,
         pending_injections,

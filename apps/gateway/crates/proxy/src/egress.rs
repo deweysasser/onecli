@@ -998,6 +998,23 @@ fn client_builder(accept_invalid_certs: bool) -> reqwest::ClientBuilder {
 
 type PinKey = (bool, String, Vec<SocketAddr>);
 
+/// The resolver of a pinned client: every name it was not pinned to is
+/// refused, so nothing it dials escapes the addresses a policy judged.
+#[derive(Debug, Default, Clone)]
+struct RefusingResolver;
+
+impl reqwest::dns::Resolve for RefusingResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            Err(Box::new(ResolveError::Refused(DestinationNotAllowed {
+                host,
+                own_store: false,
+            })) as Box<dyn std::error::Error + Send + Sync>)
+        })
+    }
+}
+
 /// The most pinned clients kept. Past it the cache starts over: a client is
 /// cheap to rebuild, and a session cannot grow memory without bound by
 /// asking for many hosts.
@@ -1028,8 +1045,15 @@ pub fn pinned_client(
     if cache.len() >= PINNED_MAX {
         cache.clear();
     }
-    let client = client_builder(accept_invalid_certs)
+    // Both spellings reqwest may look up (`host` and the fully qualified
+    // `host.`), and no resolver behind them: a name the overrides miss is
+    // refused, never resolved again unjudged.
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .danger_accept_invalid_certs(accept_invalid_certs)
+        .dns_resolver(Arc::new(RefusingResolver))
         .resolve_to_addrs(&host, addrs)
+        .resolve_to_addrs(&format!("{host}."), addrs)
         .build()
         .expect("build pinned HTTP client");
     cache.insert(key, client.clone());
@@ -1089,7 +1113,13 @@ pub async fn client_for(
         Ok(addrs) => addrs,
         Err(ResolveError::Refused(refused)) => return Err(GuardRefusal::NotAllowed(refused)),
         Err(ResolveError::TimedOut(t)) => return Err(GuardRefusal::LookupTimedOut(t)),
-        Err(ResolveError::Lookup(_)) => return Ok(shared),
+        // Not resolvable now: no second, unjudged lookup by the shared
+        // client. A client pinned to nothing fails the send as a dial
+        // failure, which is what the agent would have seen.
+        Err(ResolveError::Lookup(_)) => {
+            let skip = scheme == "https" && accepts_invalid_certs(&bare);
+            return Ok(pinned_client(skip, &bare, &[]));
+        }
     };
     // An IP literal is dialed as written: it was just judged, and no
     // resolver runs for it.
@@ -1687,10 +1717,7 @@ mod tests {
         let three = pinned_clients().lock().unwrap().len();
         // Other tests may add their own; these three keys are distinct and
         // the repeat (same host, differently spelled) is one.
-        assert!(
-            one > before && three >= one + 2,
-            "{before} {one} {three}"
-        );
+        assert!(one > before && three >= one + 2, "{before} {one} {three}");
         let cache = pinned_clients().lock().unwrap();
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![a])));
         assert!(cache.contains_key(&(false, "pin-test.example".into(), vec![b])));
@@ -1722,5 +1749,48 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// A pinned client dials only its addresses: under its name with or
+    /// without the trailing dot, and refuses every other name.
+    #[tokio::test]
+    async fn pinned_client_honors_trailing_dot_and_refuses_others() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\nconnection: close\r\n\r\nok",
+                        )
+                        .await;
+                });
+            }
+        });
+        let client = pinned_client(false, "pinned.example", &[addr]);
+        for host in ["pinned.example", "pinned.example."] {
+            let res = client
+                .get(format!("http://{host}:{}/", addr.port()))
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("{host}: {e}"));
+            assert_eq!(res.status(), 200, "{host}");
+        }
+        let other = client
+            .get(format!("http://other.example:{}/", addr.port()))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(find_guard_refusal(&other).is_some(), "{other}");
+        // Pinned to nothing: no lookup, the send fails.
+        let none = pinned_client(false, "nothing.example", &[]);
+        assert!(none.get("http://nothing.example/").send().await.is_err());
     }
 }

@@ -334,6 +334,7 @@ impl World {
             winning_provider: Some("salesforce".to_string()),
             github_org_access: None,
             host_mismatch: None,
+            network: Default::default(),
         }
     }
 }

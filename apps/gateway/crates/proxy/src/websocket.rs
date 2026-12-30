@@ -266,9 +266,7 @@ pub async fn handle_websocket(
         .and_then(|p| p.parse::<u16>().ok())
         .unwrap_or(443);
 
-    let upstream_io = match connect_upstream_tls(&proxy_ctx.network, hostname, port, connector)
-        .await
-    {
+    let upstream_io = match connect_upstream_tls(&rules.network, hostname, port, connector).await {
         Ok(io) => io,
         Err(e) => {
             let Some(refusal) = super::egress::find_guard_refusal_anyhow(&e) else {

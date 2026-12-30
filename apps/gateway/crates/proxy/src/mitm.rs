@@ -658,6 +658,10 @@ pub struct ResolvedRules {
     /// upstream response), the failure is answered with these choices instead
     /// of a misleading generic error.
     pub host_mismatch: Option<Vec<crate::connect::ServiceChoice>>,
+    /// The session's network policy as this request resolved it: what its
+    /// dials are judged by (`egress::client_for`, the WebSocket leg). Read
+    /// per request, so a change reaches an open tunnel and a kept call.
+    pub network: std::sync::Arc<netaccess::NetworkPolicy>,
 }
 
 impl ResolvedRules {
@@ -1017,6 +1021,7 @@ async fn assemble_rules(
             llm_fallbacks,
             pending_injections,
             source_values: resp.source_values,
+            network: std::sync::Arc::new(resp.network),
             policy_rules_v2: resp.policy_rules_v2,
             reachable_apps: resp.reachable_apps,
             not_in_session: resp.not_in_session,
